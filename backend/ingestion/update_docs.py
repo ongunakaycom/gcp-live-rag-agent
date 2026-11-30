@@ -5,7 +5,7 @@ Pipeline (ported and cleaned from the crawl_gcloud_docs project):
     2. Crawl each page (rate-limit friendly, resumable, change-aware).
     3. Extract clean Markdown (trafilatura / markdownify).
     4. Chunk the Markdown into overlapping passages.
-    5. Embed each chunk with text-embedding-004.
+    5. Embed each chunk with gemini-embedding-001 (768 dimensions).
     6. Upsert into the Firestore collection used by agent/rag_tool.py.
 
 Firestore document schema (must stay in sync with rag_tool.py):
@@ -97,7 +97,8 @@ EMBED_BATCH_DELAY_SECONDS = float(os.getenv("EMBED_DELAY", "0.2"))
 
 COLLECTION_NAME = os.getenv("FIRESTORE_COLLECTION", "gcloud_docs")
 VECTOR_FIELD = os.getenv("FIRESTORE_VECTOR_FIELD", "embedding")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-004")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
+EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
 
 # ---------------------------------------------------------------------------
 # Sitemap discovery
@@ -234,7 +235,10 @@ def embed_chunks(client: genai.Client, chunks: list[str]) -> list[list[float]]:
         response = client.models.embed_content(
             model=EMBEDDING_MODEL,
             contents=chunk,
-            config=genai_types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
+            config=genai_types.EmbedContentConfig(
+                task_type="RETRIEVAL_DOCUMENT",
+                output_dimensionality=EMBEDDING_DIMENSIONS,
+            ),
         )
         vectors.append(list(response.embeddings[0].values))
         log.debug("Embedded chunk %d/%d", index, len(chunks))
@@ -344,6 +348,12 @@ def main() -> None:
         "Ingestion finished: %d page(s) indexed, %d chunk(s) written to '%s'.",
         pages_indexed, chunks_written, COLLECTION_NAME,
     )
+    if pages_indexed == 0 and chunks_written == 0:
+        log.error(
+            "No pages were indexed. Check the embedding model name, the API "
+            "key and the vector index before the next run."
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

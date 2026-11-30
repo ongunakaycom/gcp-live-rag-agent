@@ -14,6 +14,9 @@ populated by ``backend/ingestion/update_docs.py``):
         content_sha256   - hash of the chunk content (change detection)
         updated_at       - ISO-8601 timestamp of the last write
 
+Embeddings use ``gemini-embedding-001`` truncated to 768 dimensions to match
+the Firestore vector index.
+
 Only read-only access is performed here: the agent can search, never write.
 """
 
@@ -41,7 +44,8 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = os.getenv("FIRESTORE_COLLECTION", "gcloud_docs")
 VECTOR_FIELD = os.getenv("FIRESTORE_VECTOR_FIELD", "embedding")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-004")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
+EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
 
 CONTENT_FIELD = "content"
 URL_FIELD = "url"
@@ -100,12 +104,15 @@ def _firestore_client() -> Any:
 # ---------------------------------------------------------------------------
 
 def embed_query(query: str, api_key: str) -> list[float]:
-    """Embed the query with the same model used at ingestion time."""
+    """Embed the query with the same model and dimensionality as ingestion."""
     client = genai.Client(api_key=api_key)
     response = client.models.embed_content(
         model=EMBEDDING_MODEL,
         contents=query,
-        config=genai_types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
+        config=genai_types.EmbedContentConfig(
+            task_type="RETRIEVAL_QUERY",
+            output_dimensionality=EMBEDDING_DIMENSIONS,
+        ),
     )
     values = list(response.embeddings[0].values)
     if not values:

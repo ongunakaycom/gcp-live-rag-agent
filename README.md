@@ -49,7 +49,7 @@ flowchart LR
 2. **Extract** — HTML is stripped down to clean, LLM-friendly Markdown
    (BeautifulSoup + markdownify), skipping short and non-English pages.
 3. **Chunk & embed** — Markdown is split into overlapping ~1500-character chunks
-   and embedded with `text-embedding-004` (768 dimensions).
+   and embedded with `gemini-embedding-001` (truncated to 768 dimensions).
 4. **Upsert** — chunks are written to the `gcloud_docs` Firestore collection with
    a content hash so unchanged pages are never re-embedded (cost-aware).
 
@@ -60,7 +60,7 @@ flowchart LR
 | `url`             | `string`        | Source documentation URL               |
 | `title`           | `string`        | Page title                             |
 | `content`         | `string`        | Markdown chunk text                    |
-| `embedding`       | `vector<768>`   | `text-embedding-004`, queried COSINE   |
+| `embedding`       | `vector<768>`   | `gemini-embedding-001`, queried COSINE |
 | `embedding_model` | `string`        | Model that produced the vector         |
 | `chunk_index`     | `number`        | Chunk position within the page         |
 | `content_sha256`  | `string`        | Change detection hash                  |
