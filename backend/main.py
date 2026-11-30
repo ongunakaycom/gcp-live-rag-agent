@@ -15,6 +15,7 @@ from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from google.adk.agents import LlmAgent
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
@@ -29,9 +30,11 @@ logger = logging.getLogger("gcp-live-rag-agent")
 
 APP_NAME = "gcp_live_rag_agent"
 
-ALLOWED_BYOK_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro")
-DEFAULT_BYOK_MODEL = "gemini-2.5-flash"
-FREE_TIER_MODEL = "gemini-2.5-flash-lite"
+# New AI Studio keys are not served the pinned gemini-2.5-* models; the
+# "-latest" aliases always resolve to a served generation.
+ALLOWED_BYOK_MODELS = ("gemini-flash-latest", "gemini-pro-latest")
+DEFAULT_BYOK_MODEL = "gemini-flash-latest"
+FREE_TIER_MODEL = "gemini-flash-lite-latest"
 
 AGENT_INSTRUCTION = """
 You are the GCP & Kubernetes Live RAG Assistant, an expert Google Cloud and
@@ -66,7 +69,15 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    # ALLOWED_ORIGINS is the canonical setting; CORS_ORIGINS kept as a legacy
+    # alias. Defaults include the local Next.js dev server.
+    allow_origins=[
+        origin.strip()
+        for origin in (
+            os.getenv("ALLOWED_ORIGINS") or os.getenv("CORS_ORIGINS") or "*"
+        ).split(",")
+        if origin.strip()
+    ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -75,7 +86,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
-    model: Optional[str] = Field(default=None, description="BYOK model id: gemini-2.5-flash or gemini-2.5-pro")
+    model: Optional[str] = Field(default=None, description="BYOK model id: gemini-flash-latest or gemini-pro-latest")
 
 
 class ChatResponse(BaseModel):
@@ -169,13 +180,12 @@ async def chat(
                     "key is configured. Please use your own Gemini API key."
                 ),
             )
-        allowed, error_message = limiter.check(client_ip)
+        allowed, error_message, remaining = limiter.check(client_ip)
         if not allowed:
             raise HTTPException(status_code=429, detail=error_message)
         model_id = FREE_TIER_MODEL
         api_key = server_key
         mode = "free"
-        remaining = limiter.remaining_for(client_ip)
 
     try:
         async with _agent_lock:
@@ -189,9 +199,16 @@ async def chat(
             detail=f"Agent request failed: {error}",
         ) from error
 
-    return ChatResponse(
+    response = ChatResponse(
         reply=reply,
         mode=mode,
         model=model_id,
         remaining_free_queries=remaining,
     )
+    if remaining is not None:
+        response_headers = {
+            "X-RateLimit-Limit": "3",
+            "X-RateLimit-Remaining": str(remaining),
+        }
+        return JSONResponse(content=response.model_dump(), headers=response_headers)
+    return response

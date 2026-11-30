@@ -5,15 +5,24 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        surface: {
-          DEFAULT: "#0b0d10",
-          raised: "#11141a",
-          border: "#1f2430",
-        },
+        // "Obsidian Cloud & Gemini Cyan" palette (mirrors globals.css vars)
+        canvas: "#090D16", // --bg-canvas
+        surface: "#111827", // --bg-surface
+        elevated: "#1E293B", // --bg-elevated
+        subtle: "#283548", // --border-subtle
         accent: {
-          DEFAULT: "#4f8cff",
-          hover: "#3d78ef",
+          DEFAULT: "#38BDF8", // --accent-primary
+          hover: "#0EA5E9",
         },
+        ai: "#818CF8", // --accent-ai
+        ink: {
+          primary: "#F8FAFC",
+          secondary: "#94A3B8",
+          passive: "#64748B",
+        },
+        success: "#10B981",
+        warning: "#F59E0B",
+        danger: "#F43F5E",
       },
       fontFamily: {
         sans: [

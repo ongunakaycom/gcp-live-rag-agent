@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import ByokModal from "@/components/ByokModal";
 import ChatArea from "@/components/ChatArea";
+import Header from "@/components/Header";
 import Sidebar from "@/components/Sidebar";
 import {
   ChatMessage,
@@ -18,9 +20,10 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState<string>("gemini-2.5-flash");
+  const [model, setModel] = useState<string>("gemini-flash-latest");
   const [remaining, setRemaining] = useState<number | null>(null);
   const [quotaBlocked, setQuotaBlocked] = useState(false);
+  const [byokModalOpen, setByokModalOpen] = useState(false);
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
 
@@ -89,6 +92,7 @@ export default function Home() {
         }
       } else if (result.status === 429) {
         setQuotaBlocked(true);
+        setRemaining(0);
       } else {
         setMessages((previous) => [
           ...previous,
@@ -108,29 +112,45 @@ export default function Home() {
   const isByok = apiKey.trim().length > 0;
 
   return (
-    <main className="flex h-screen overflow-hidden">
-      <div className="hidden w-80 shrink-0 lg:block">
-        <Sidebar
-          isByok={isByok}
-          remaining={remaining}
-          dailyLimit={DAILY_LIMIT}
-          apiKey={apiKey}
-          model={model}
-          serverReady={serverStatus === "ready"}
-          onApiKeyChange={handleApiKeyChange}
-          onModelChange={handleModelChange}
-          onQuickPrompt={(prompt) => handleSend(prompt)}
-        />
+    <main className="flex h-screen flex-col overflow-hidden bg-canvas">
+      <Header
+        isByok={isByok}
+        remaining={remaining}
+        dailyLimit={DAILY_LIMIT}
+        serverReady={serverStatus === "ready"}
+        onOpenByok={() => setByokModalOpen(true)}
+      />
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="hidden w-80 shrink-0 lg:block">
+          <Sidebar
+            isByok={isByok}
+            remaining={remaining}
+            dailyLimit={DAILY_LIMIT}
+            apiKey={apiKey}
+            model={model}
+            serverReady={serverStatus === "ready"}
+            onApiKeyChange={handleApiKeyChange}
+            onModelChange={handleModelChange}
+            onQuickPrompt={(prompt) => handleSend(prompt)}
+          />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <ChatArea
+            messages={messages}
+            isLoading={isLoading}
+            quotaBlocked={quotaBlocked && !isByok}
+            onSend={handleSend}
+            onDismissQuotaBanner={() => setQuotaBlocked(false)}
+            onOpenByok={() => setByokModalOpen(true)}
+          />
+        </div>
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <ChatArea
-          messages={messages}
-          isLoading={isLoading}
-          quotaBlocked={quotaBlocked && !isByok}
-          onSend={handleSend}
-          onDismissQuotaBanner={() => setQuotaBlocked(false)}
-        />
-      </div>
+      <ByokModal
+        open={byokModalOpen}
+        apiKey={apiKey}
+        onSave={handleApiKeyChange}
+        onClose={() => setByokModalOpen(false)}
+      />
     </main>
   );
 }

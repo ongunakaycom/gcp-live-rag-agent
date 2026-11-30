@@ -137,6 +137,11 @@ def _doc_to_hit(snapshot: Any) -> dict[str, Any]:
     }
 
 
+def get_firestore_client() -> Any:
+    """Shared Firestore client (also used by the persistent rate limiter)."""
+    return _firestore_client()
+
+
 def search_firestore(query: str, api_key: str, top_k: int = TOP_K) -> str:
     """Run a COSINE ``find_nearest`` query and render hits as Markdown."""
     query = (query or "").strip()[:MAX_QUERY_CHARS]

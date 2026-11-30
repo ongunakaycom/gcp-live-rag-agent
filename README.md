@@ -33,7 +33,7 @@ flowchart LR
     U[Browser<br/>Next.js + Tailwind] -->|POST /chat<br/>x-gemini-api-key header| API[FastAPI Backend<br/>Render]
     U -->|GET /health<br/>wake-up ping| API
     API -->|quota check| RL[Rate Limiter<br/>3/IP day, 150 global day]
-    API -->|ADK Runner| A[Google ADK Agent<br/>gemini-2.5-*]
+    API -->|ADK Runner| A[Google ADK Agent<br/>gemini-flash-latest]
     A -->|search_gcp_documentation| RAG[rag_tool.py]
     RAG -->|embed query| GEM[Gemini API<br/>text-embedding-004]
     RAG -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
@@ -86,11 +86,11 @@ Index creation can take a few minutes; monitor it with
 ```
 No key in header  →  Free Tier mode
     IP-based daily limit: 3 queries (global cap: 150/day)
-    Server demo key + gemini-2.5-flash-lite
+    Server demo key + gemini-flash-lite-latest
     429 USER_QUOTA_EXCEEDED / GLOBAL_QUOTA_EXCEEDED when exhausted
 
 Key in x-gemini-api-key header  →  BYOK mode
-    No quota, user's key, user's model (gemini-2.5-flash / gemini-2.5-pro)
+    No quota, user's key, user's model (gemini-flash-latest / gemini-pro-latest)
     Key stays in browser sessionStorage, never persisted server-side
 ```
 
@@ -143,7 +143,7 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 1. Create a new **Web Service** from this repository.
 2. Root directory `backend`, runtime **Docker** (uses `backend/Dockerfile`).
 3. Environment variables: `SERVER_DEMO_API_KEY`, `FIREBASE_CREDENTIALS_JSON`,
-   `CORS_ORIGINS=https://your-app.vercel.app`.
+   `ALLOWED_ORIGINS=https://your-app.vercel.app`.
 4. Deploy. The free tier sleeps after inactivity — the frontend pings
    `/health` on load to wake it and shows a "Waking up server..." indicator.
 

@@ -3,6 +3,21 @@
 @tailwind utilities;
 
 :root {
+  /* "Obsidian Cloud & Gemini Cyan" design tokens */
+  --bg-canvas: #090d16;
+  --bg-surface: #111827;
+  --bg-elevated: #1e293b;
+  --border-subtle: #283548;
+  --accent-primary: #38bdf8;
+  --accent-primary-hover: #0ea5e9;
+  --accent-ai: #818cf8;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-passive: #64748b;
+  --status-success: #10b981;
+  --status-warning: #f59e0b;
+  --status-danger: #f43f5e;
+
   color-scheme: dark;
 }
 
@@ -12,7 +27,16 @@ body {
 }
 
 body {
-  @apply bg-surface text-zinc-200 antialiased;
+  background-color: var(--bg-canvas);
+  color: var(--text-secondary);
+  @apply antialiased;
+}
+
+/* Safe-area padding for the sticky input bar on mobile (virtual keyboard) */
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
 
 /* Slim scrollbars for the chat panels */
@@ -24,8 +48,8 @@ body {
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  @apply rounded-full bg-zinc-700;
+  @apply rounded-full bg-slate-700;
 }
 *::-webkit-scrollbar-thumb:hover {
-  @apply bg-zinc-600;
+  @apply bg-slate-600;
 }
