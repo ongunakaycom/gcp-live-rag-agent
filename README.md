@@ -1,5 +1,19 @@
 # GCP & Kubernetes Live RAG Agent
 
+[![Live Demo](https://img.shields.io/badge/🚀_Live_Demo-gcp--live--rag--agent-38BDF8?logo=vercel&logoColor=white)](https://gcp-live-rag-agent.vercel.app)
+[![Sync GCP Documentation](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml/badge.svg)](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml)
+[![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Google ADK](https://img.shields.io/badge/Google%20ADK-Agent%20Framework-4285F4?logo=google&logoColor=white)](https://google.github.io/adk-docs/)
+[![Gemini](https://img.shields.io/badge/Gemini-Flash%20Latest-8E75B2?logo=google&logoColor=white)](https://deepmind.google/technologies/gemini/)
+[![Firestore](https://img.shields.io/badge/Firestore-Vector%20Search-FFA000?logo=firebase&logoColor=white)](https://firebase.google.com/docs/firestore)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Next.js](https://img.shields.io/badge/Next.js-14%20App%20Router-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind-3.4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
+> **Try it live:** [gcp-live-rag-agent.vercel.app](https://gcp-live-rag-agent.vercel.app) ·
+> Backend API: [gcp-live-rag-agent.onrender.com/health](https://gcp-live-rag-agent.onrender.com/health)
+
 A production-ready, self-updating **Google Cloud & Kubernetes documentation assistant**.
 Ask any GCP/GKE/Cloud Run/Kubernetes question and get concise, actionable answers
 grounded in the **official cloud.google.com documentation**, complete with source
