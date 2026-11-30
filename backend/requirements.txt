@@ -1,0 +1,14 @@
+# Runtime versions verified together (pip check clean) on Python 3.11/3.13.
+# google-adk pins google-genai, requests and google-cloud-storage ranges
+# internally; do not upgrade those independently of google-adk.
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+google-adk==1.9.0
+google-genai==1.75.0
+firebase-admin==6.6.0
+google-cloud-firestore==2.34.1
+requests==2.32.5
+beautifulsoup4==4.12.3
+markdownify==0.14.1
+python-dotenv==1.0.1
