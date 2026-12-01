@@ -1,6 +1,6 @@
 # GCP & Kubernetes Live RAG Agent
 
-[![Live Demo](https://img.shields.io/badge/🚀_Live_Demo-gcp--live--rag--agent-38BDF8?logo=vercel&logoColor=white)](https://gcp-live-rag-agent.vercel.app)
+[![Live Demo](https://img.shields.io/badge/🚀_Live_Demo-frontend--cyan--two--33-38BDF8?logo=vercel&logoColor=white)](https://frontend-cyan-two-33.vercel.app)
 [![Sync GCP Documentation](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml/badge.svg)](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Google ADK](https://img.shields.io/badge/Google%20ADK-Agent%20Framework-4285F4?logo=google&logoColor=white)](https://google.github.io/adk-docs/)
@@ -11,8 +11,8 @@
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-3.4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-> **Try it live:** [gcp-live-rag-agent.vercel.app](https://gcp-live-rag-agent.vercel.app) ·
-> Backend API: [gcp-live-rag-agent.onrender.com/health](https://gcp-live-rag-agent.onrender.com/health)
+> **Try it live:** [frontend-cyan-two-33.vercel.app](https://frontend-cyan-two-33.vercel.app) ·
+> Backend API: [gcp-live-rag-backend.onrender.com/health](https://gcp-live-rag-backend.onrender.com/health)
 
 A production-ready, self-updating **Google Cloud & Kubernetes documentation assistant**.
 Ask any GCP/GKE/Cloud Run/Kubernetes question and get concise, actionable answers
@@ -49,7 +49,7 @@ flowchart LR
     API -->|quota check| RL[Rate Limiter<br/>3/IP day, 150 global day]
     API -->|ADK Runner| A[Google ADK Agent<br/>gemini-flash-latest]
     A -->|search_gcp_documentation| RAG[rag_tool.py]
-    RAG -->|embed query| GEM[Gemini API<br/>text-embedding-004]
+    RAG -->|embed query| GEM[Gemini API<br/>gemini-embedding-001]
     RAG -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
     GHA[GitHub Actions<br/>sync_docs.yml weekly] -->|crawl + chunk + embed + upsert| FS
     A -->|grounded Markdown<br/>+ Sources| API
@@ -157,7 +157,7 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 1. Create a new **Web Service** from this repository.
 2. Root directory `backend`, runtime **Docker** (uses `backend/Dockerfile`).
 3. Environment variables: `SERVER_DEMO_API_KEY`, `FIREBASE_CREDENTIALS_JSON`,
-   `ALLOWED_ORIGINS=https://your-app.vercel.app`.
+   `ALLOWED_ORIGINS=https://frontend-cyan-two-33.vercel.app`.
 4. Deploy. The free tier sleeps after inactivity — the frontend pings
    `/health` on load to wake it and shows a "Waking up server..." indicator.
 
@@ -165,7 +165,7 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 
 1. Import the repository into Vercel, root directory `frontend`.
 2. Framework preset **Next.js** (defaults are used).
-3. Environment variable: `NEXT_PUBLIC_API_URL=https://your-service.onrender.com`.
+3. Environment variable: `NEXT_PUBLIC_API_URL=https://gcp-live-rag-backend.onrender.com`.
 4. Deploy.
 
 ### Nightly sync → GitHub Actions
@@ -188,7 +188,7 @@ Sunday at 02:00 UTC (and on demand) to refresh the Firestore knowledge base.
 - **Retrieval**: Firebase Firestore Vector Search (`find_nearest`, COSINE)
 - **Backend**: FastAPI + Uvicorn (Python 3.11)
 - **Frontend**: Next.js (App Router) + Tailwind CSS + react-markdown
-- **Ingestion**: sitemap crawler + text-embedding-004
+- **Ingestion**: sitemap crawler + gemini-embedding-001
 - **CI/CD**: GitHub Actions, Render, Vercel
 
 ## License
