@@ -90,6 +90,22 @@ Hard rules:
    excerpt was found.
 """
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # On startup: connect to MongoDB, ensure indexes
+    connected = await mongo_state.connect()
+    if connected:
+        logger.info("MongoDB connected")
+        await ensure_indexes()
+    else:
+        logger.warning("Starting without MongoDB")
+
+    yield
+
+    # On shutdown: close MongoDB connection
+    await mongo_state.close()
+
+
 app = FastAPI(
     title="GCP & Kubernetes Live RAG Agent",
     description="Google ADK agent with live Firestore Vector Search over the official GCP docs.",
@@ -112,22 +128,6 @@ async def get_current_user(
         return {"user_id": payload["sub"], "email": payload["email"]}
     except Exception:  # noqa: BLE001 - invalid/expired token -> unauthenticated
         return None
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # On startup: connect to MongoDB, ensure indexes
-    connected = await mongo_state.connect()
-    if connected:
-        logger.info("MongoDB connected")
-        await ensure_indexes()
-    else:
-        logger.warning("Starting without MongoDB")
-    
-    yield
-    
-    # On shutdown: close MongoDB connection
-    await mongo_state.close()
 
 app.add_middleware(
     CORSMiddleware,

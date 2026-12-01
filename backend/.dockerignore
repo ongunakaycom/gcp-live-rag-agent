@@ -1,0 +1,19 @@
+# Keep the production image lean and avoid copying local secrets.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+tests/
+requirements-dev.txt
+pytest.ini
+.env
+.env.*
+*.env
+*firebase*.json
+*serviceAccount*.json
+serviceAccountKey.json
+firebase_credentials*.json
+*.pem
+*.key
