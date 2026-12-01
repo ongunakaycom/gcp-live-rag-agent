@@ -1,5 +1,10 @@
 # Render Blueprint for the GCP & Kubernetes Live RAG Agent backend.
 # Docs: https://render.com/docs/blueprint-spec
+#
+# MongoDB: create a free MongoDB Atlas cluster (or any managed MongoDB) and
+# paste its connection string into MONGO_URI when Render prompts for it.
+# Quotas and the encrypted BYOK key vault live in MongoDB; Firestore is only
+# used for the RAG vector store.
 services:
   - type: web
     name: gcp-live-rag-backend
@@ -9,9 +14,33 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: MONGO_DB_NAME
+        value: gcp_rag_agent
+      # Pepper used to HMAC-hash anonymous browser ids and IPs before storage.
+      # Render generates a strong random value; keep it stable across deploys.
+      - key: QUOTA_HASH_PEPPER
+        generateValue: true
+      # AES-256-GCM master key for the BYOK vault. Rotate by moving the old
+      # value to BYOK_MASTER_KEY_PREVIOUS.
+      - key: BYOK_MASTER_KEY
+        generateValue: true
       - key: SERVER_DEMO_API_KEY
         sync: false
       - key: FIREBASE_CREDENTIALS_JSON
         sync: false
       - key: ALLOWED_ORIGINS
-        value: "*"
+        value: https://frontend-cyan-two-33.vercel.app
+      - key: DAILY_USER_LIMIT
+        value: "3"
+      - key: DAILY_IP_LIMIT
+        value: "15"
+      - key: DAILY_GLOBAL_LIMIT
+        value: "150"
+      - key: QUOTA_FAIL_MODE
+        value: closed
+      - key: BYOK_KEY_TTL_DAYS
+        value: "30"
+      - key: ENABLE_API_DOCS
+        value: "false"
