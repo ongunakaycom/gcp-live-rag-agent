@@ -1,63 +1,13 @@
-"use client";
+import React from 'react';
 
-interface HeaderProps {
-  isByok: boolean;
-  remaining: number | null;
-  dailyLimit: number;
-  serverReady: boolean;
-  onOpenByok: () => void;
-}
-
-export default function Header({
-  isByok,
-  remaining,
-  dailyLimit,
-  serverReady,
-  onOpenByok,
-}: HeaderProps) {
-  const remainingValue = remaining ?? dailyLimit;
-
-  const quotaClasses = isByok
-    ? "border-ai/40 bg-ai/10 text-ai"
-    : remainingValue === 0
-      ? "border-danger/40 bg-danger/10 text-danger"
-      : remainingValue === 1
-        ? "border-warning/40 bg-warning/10 text-warning"
-        : "border-success/40 bg-success/10 text-success";
-
+const Header: React.FC = () => {
   return (
-    <header className="flex w-full flex-wrap items-center gap-2 border-b border-subtle bg-surface px-4 py-3 md:flex-nowrap md:justify-between md:px-8">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${
-            serverReady ? "bg-success" : "animate-pulse bg-warning"
-          }`}
-          aria-label={serverReady ? "Server ready" : "Waking up server"}
-        />
-        <h1 className="truncate text-sm font-semibold text-ink-primary md:text-base">
-          GCP &amp; K8s Live RAG Agent
-        </h1>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 md:flex-nowrap">
-        <span className="rounded-md border border-success/40 bg-success/10 px-2 py-1 text-[11px] font-medium text-success">
-          EU · europe-west1
-        </span>
-        <span
-          className={`rounded-md border px-2 py-1 text-[11px] font-medium ${quotaClasses}`}
-        >
-          {isByok
-            ? "BYOK Unlimited"
-            : `${remainingValue}/${dailyLimit} Free Queries`}
-        </span>
-        <button
-          type="button"
-          onClick={onOpenByok}
-          className="rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary"
-        >
-          API Key (BYOK)
-        </button>
+    <header className="bg-secondary-color p-4 sticky-bottom">
+      <div className="container mx-auto">
+        <h1 className="text-xl font-bold">GCP Live RAG Agent</h1>
       </div>
     </header>
   );
-}
+};
+
+export default Header;

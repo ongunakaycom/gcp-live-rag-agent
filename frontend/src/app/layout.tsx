@@ -1,18 +1,18 @@
-import type { Metadata } from "next";
-import "./globals.css";
+import React from 'react';
+import './globals.css';
 
-export const metadata: Metadata = {
-  title: "GCP & Kubernetes Live RAG Agent",
-  description:
-    "Ask anything about Google Cloud and Kubernetes. Answers grounded in the official documentation with source links, powered by Google ADK and Firestore Vector Search.",
-};
+interface LayoutProps {
+  children: React.ReactNode;
+}
 
-export default function RootLayout({
-  children,
-}: Readonly<{ children: React.ReactNode }>) {
+const Layout: React.FC<LayoutProps> = ({ children }) => {
   return (
-    <html lang="en" className="dark">
-      <body className="min-h-screen">{children}</body>
+    <html lang="en">
+      <body>
+        {children}
+      </body>
     </html>
   );
-}
+};
+
+export default Layout;

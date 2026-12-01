@@ -1,55 +1,20 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* Obsidian Cloud Theme */
 
 :root {
-  /* "Obsidian Cloud & Gemini Cyan" design tokens */
-  --bg-canvas: #090d16;
-  --bg-surface: #111827;
-  --bg-elevated: #1e293b;
-  --border-subtle: #283548;
-  --accent-primary: #38bdf8;
-  --accent-primary-hover: #0ea5e9;
-  --accent-ai: #818cf8;
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-passive: #64748b;
-  --status-success: #10b981;
-  --status-warning: #f59e0b;
-  --status-danger: #f43f5e;
-
-  color-scheme: dark;
-}
-
-html,
-body {
-  height: 100%;
+  --background-color: #282b36;
+  --text-color: #e0e2e4;
+  --primary-color: #6272a4;
+  --secondary-color: #44475a;
+  --accent-color: #bd93f9;
 }
 
 body {
-  background-color: var(--bg-canvas);
-  color: var(--text-secondary);
-  @apply antialiased;
+  background-color: var(--background-color);
+  color: var(--text-color);
+  font-family: 'Arial', sans-serif;
 }
 
-/* Safe-area padding for the sticky input bar on mobile (virtual keyboard) */
-@layer utilities {
-  .pb-safe {
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-}
-
-/* Slim scrollbars for the chat panels */
-*::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-  @apply rounded-full bg-slate-700;
-}
-*::-webkit-scrollbar-thumb:hover {
-  @apply bg-slate-600;
+.sticky-bottom {
+  position: sticky;
+  bottom: 0;
 }
