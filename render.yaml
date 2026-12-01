@@ -1,0 +1,17 @@
+# Render Blueprint for the GCP & Kubernetes Live RAG Agent backend.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: gcp-live-rag-backend
+    runtime: docker
+    rootDir: backend
+    region: frankfurt
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SERVER_DEMO_API_KEY
+        sync: false
+      - key: FIREBASE_CREDENTIALS_JSON
+        sync: false
+      - key: ALLOWED_ORIGINS
+        value: "*"
