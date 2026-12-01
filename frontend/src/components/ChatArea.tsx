@@ -10,19 +10,23 @@ import { ChatMessage } from "@/lib/api";
 interface ChatAreaProps {
   messages: ChatMessage[];
   isLoading: boolean;
+  isAuthenticated: boolean;
   quotaBlocked: boolean;
   onSend: (message: string) => void;
   onDismissQuotaBanner: () => void;
   onOpenByok: () => void;
+  onOpenAuth: (mode: "login" | "signup") => void;
 }
 
 export default function ChatArea({
   messages,
   isLoading,
+  isAuthenticated,
   quotaBlocked,
   onSend,
   onDismissQuotaBanner,
   onOpenByok,
+  onOpenAuth,
 }: ChatAreaProps) {
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -33,6 +37,10 @@ export default function ChatArea({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (!isAuthenticated) {
+      onOpenAuth("login");
+      return;
+    }
     const message = input.trim();
     if (!message || isLoading) return;
     setInput("");
@@ -173,6 +181,29 @@ export default function ChatArea({
         onSubmit={handleSubmit}
         className="sticky bottom-0 border-t border-subtle bg-surface px-3 pb-safe py-3 sm:px-6 sm:py-4"
       >
+        {!isAuthenticated && (
+          <div className="mx-auto mb-3 flex max-w-4xl flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs">
+            <span className="text-ink-primary">
+              Please log in or sign up to ask questions.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onOpenAuth("login")}
+                className="rounded-md border border-subtle bg-elevated px-3 py-1 font-medium text-ink-primary transition-colors hover:border-accent/50"
+              >
+                Log In
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAuth("signup")}
+                className="rounded-md bg-accent px-3 py-1 font-semibold text-canvas transition-colors hover:bg-accent-hover"
+              >
+                Sign Up
+              </button>
+            </div>
+          </div>
+        )}
         <div className="mx-auto flex max-w-4xl items-end gap-3">
           <textarea
             value={input}
@@ -184,12 +215,17 @@ export default function ChatArea({
               }
             }}
             rows={1}
-            placeholder="Ask about GCP, GKE, Cloud Run, YAML, kubectl, gcloud..."
-            className="max-h-40 min-h-[44px] w-full flex-1 resize-none rounded-xl border border-subtle bg-canvas px-4 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
+            disabled={!isAuthenticated}
+            placeholder={
+              isAuthenticated
+                ? "Ask about GCP, GKE, Cloud Run, YAML, kubectl, gcloud..."
+                : "Log in or sign up to ask questions..."
+            }
+            className="max-h-40 min-h-[44px] w-full flex-1 resize-none rounded-xl border border-subtle bg-canvas px-4 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           />
           <button
             type="submit"
-            disabled={isLoading || !input.trim()}
+            disabled={!isAuthenticated || isLoading || !input.trim()}
             className="h-[44px] shrink-0 rounded-xl bg-accent px-4 text-sm font-semibold text-canvas transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40 sm:px-5"
           >
             {isLoading ? "Sending..." : "Send"}

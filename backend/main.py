@@ -14,6 +14,7 @@ import asyncio
 import bcrypt
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from agent.rag_tool import make_rag_tool
 
+from activity import get_user_activity, hash_client_ip, log_activity
 from config import settings
 from mongo import ensure_indexes, mongo_state
 from quota import QuotaDecision, QuotaService
@@ -235,14 +237,25 @@ async def _run_agent(message: str, api_key: str, model_id: str) -> str:
 
 
 @app.post("/auth/signup", response_model=AuthResponse)
-async def signup(payload: SignupRequest) -> AuthResponse:
+async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
     """Register a new user with email + password."""
     db = await mongo_state.get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB unavailable")
 
+    ip_hash = hash_client_ip(_client_ip(request), settings.jwt_secret_key)
+    user_agent = request.headers.get("user-agent")
+
     existing = await db[USERS_COLLECTION].find_one({"email": payload.email})
     if existing:
+        await log_activity(
+            mongo_state.get_db,
+            action="signup_failed",
+            email=payload.email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={"reason": "user_already_exists"},
+        )
         raise HTTPException(status_code=400, detail="User already exists")
 
     password_hash = hash_password(payload.password)
@@ -254,26 +267,58 @@ async def signup(payload: SignupRequest) -> AuthResponse:
         }
     )
 
+    user_id = str(result.inserted_id)
+    await log_activity(
+        mongo_state.get_db,
+        action="signup",
+        user_id=user_id,
+        email=payload.email,
+        ip_hash=ip_hash,
+        user_agent=user_agent,
+    )
+
     token = create_access_token(
-        data={"sub": str(result.inserted_id), "email": payload.email},
+        data={"sub": user_id, "email": payload.email},
         settings=settings,
     )
     return AuthResponse(access_token=token, token_type="bearer")
 
 
 @app.post("/auth/login", response_model=AuthResponse)
-async def login(payload: LoginRequest) -> AuthResponse:
+async def login(payload: LoginRequest, request: Request) -> AuthResponse:
     """Log in with email + password and return a JWT access token."""
     db = await mongo_state.get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB unavailable")
 
+    ip_hash = hash_client_ip(_client_ip(request), settings.jwt_secret_key)
+    user_agent = request.headers.get("user-agent")
+
     doc = await db[USERS_COLLECTION].find_one({"email": payload.email})
     if doc is None or not verify_password(payload.password, doc["password_hash"]):
+        await log_activity(
+            mongo_state.get_db,
+            action="login_failed",
+            user_id=str(doc["_id"]) if doc is not None else None,
+            email=payload.email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={"reason": "invalid_credentials"},
+        )
         raise HTTPException(status_code=400, detail="Invalid credentials")
 
+    user_id = str(doc["_id"])
+    await log_activity(
+        mongo_state.get_db,
+        action="login",
+        user_id=user_id,
+        email=doc["email"],
+        ip_hash=ip_hash,
+        user_agent=user_agent,
+    )
+
     token = create_access_token(
-        data={"sub": str(doc["_id"]), "email": doc["email"]},
+        data={"sub": user_id, "email": doc["email"]},
         settings=settings,
     )
     return AuthResponse(access_token=token, token_type="bearer")
@@ -289,6 +334,22 @@ async def me(
     return MeResponse(user_id=current_user["user_id"], email=current_user["email"])
 
 
+@app.get("/activity")
+async def activity(
+    limit: int = 50,
+    current_user: Optional[dict] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return recent MongoDB activity logs for the authenticated user."""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    items = await get_user_activity(
+        mongo_state.get_db,
+        user_id=current_user["user_id"],
+        limit=limit,
+    )
+    return {"items": items}
+
+
 @app.post("/chat")
 async def chat(
     payload: ChatRequest,
@@ -296,12 +357,24 @@ async def chat(
     current_user: Optional[dict] = Depends(get_current_user),
     x_gemini_api_key: Optional[str] = Header(default=None, alias="x-gemini-api-key"),
 ) -> ChatResponse:
+    client_ip = _client_ip(request)
+    ip_hash = hash_client_ip(client_ip, settings.jwt_secret_key)
+    user_agent = request.headers.get("user-agent")
+
     if not current_user:
+        await log_activity(
+            mongo_state.get_db,
+            action="chat_unauthenticated",
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={"question_length": len(payload.message)},
+        )
         raise HTTPException(status_code=401, detail="Authentication required")
 
     user_id = current_user["user_id"]
+    user_email = current_user.get("email")
     user_key = (x_gemini_api_key or "").strip()
-    client_ip = _client_ip(request)
+    started_at = time.monotonic()
 
     if user_key:
         # BYOK mode: no quota, user's own key and model choice.
@@ -313,15 +386,63 @@ async def chat(
         try:
             async with _agent_lock:
                 reply = await _run_agent(payload.message, api_key, model_id)
-        except HTTPException:
+        except HTTPException as error:
+            await log_activity(
+                mongo_state.get_db,
+                action="chat",
+                user_id=user_id,
+                email=user_email,
+                ip_hash=ip_hash,
+                user_agent=user_agent,
+                details={
+                    "mode": mode,
+                    "model": model_id,
+                    "question": payload.message,
+                    "status": "error",
+                    "error": error.detail,
+                    "latency_ms": int((time.monotonic() - started_at) * 1000),
+                },
+            )
             raise
         except Exception as error:  # noqa: BLE001 - normalize upstream failures
             logger.warning("Agent run failed: %s", error)
+            await log_activity(
+                mongo_state.get_db,
+                action="chat",
+                user_id=user_id,
+                email=user_email,
+                ip_hash=ip_hash,
+                user_agent=user_agent,
+                details={
+                    "mode": mode,
+                    "model": model_id,
+                    "question": payload.message,
+                    "status": "error",
+                    "error": str(error),
+                    "latency_ms": int((time.monotonic() - started_at) * 1000),
+                },
+            )
             raise HTTPException(
                 status_code=502,
                 detail=f"Agent request failed: {error}",
             ) from error
 
+        await log_activity(
+            mongo_state.get_db,
+            action="chat",
+            user_id=user_id,
+            email=user_email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={
+                "mode": mode,
+                "model": model_id,
+                "question": payload.message,
+                "status": "success",
+                "reply_length": len(reply),
+                "latency_ms": int((time.monotonic() - started_at) * 1000),
+            },
+        )
         return ChatResponse(
             reply=reply,
             mode=mode,
@@ -349,7 +470,7 @@ async def chat(
             client_ip,
             pepper,
             user_id=user_id,
-            user_email=current_user.get("email"),
+            user_email=user_email,
         )
     except RuntimeError as error:
         # MongoDB is down and no QUOTA_HASH_PEPPER env var is configured.
@@ -358,6 +479,20 @@ async def chat(
     quota_service = QuotaService(mongo_state, settings)
     decision = await quota_service.reserve(identity)
     if not decision.allowed:
+        await log_activity(
+            mongo_state.get_db,
+            action="chat",
+            user_id=user_id,
+            email=user_email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={
+                "mode": "free",
+                "model": FREE_TIER_MODEL,
+                "question": payload.message,
+                "status": "quota_exceeded",
+            },
+        )
         raise HTTPException(
             status_code=429,
             detail=decision.detail or "Daily free quota exceeded.",
@@ -366,17 +501,66 @@ async def chat(
     try:
         async with _agent_lock:
             reply = await _run_agent(payload.message, server_key, FREE_TIER_MODEL)
-    except HTTPException:
+    except HTTPException as error:
         await quota_service.refund(decision)
+        await log_activity(
+            mongo_state.get_db,
+            action="chat",
+            user_id=user_id,
+            email=user_email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={
+                "mode": "free",
+                "model": FREE_TIER_MODEL,
+                "question": payload.message,
+                "status": "error",
+                "error": error.detail,
+                "latency_ms": int((time.monotonic() - started_at) * 1000),
+            },
+        )
         raise
     except Exception as error:  # noqa: BLE001 - normalize upstream failures
         await quota_service.refund(decision)
         logger.warning("Agent run failed: %s", error)
+        await log_activity(
+            mongo_state.get_db,
+            action="chat",
+            user_id=user_id,
+            email=user_email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={
+                "mode": "free",
+                "model": FREE_TIER_MODEL,
+                "question": payload.message,
+                "status": "error",
+                "error": str(error),
+                "latency_ms": int((time.monotonic() - started_at) * 1000),
+            },
+        )
         raise HTTPException(
             status_code=502,
             detail=f"Agent request failed: {error}",
         ) from error
 
+    await log_activity(
+        mongo_state.get_db,
+        action="chat",
+        user_id=user_id,
+        email=user_email,
+        ip_hash=ip_hash,
+        user_agent=user_agent,
+        details={
+            "mode": "free",
+            "model": FREE_TIER_MODEL,
+            "question": payload.message,
+            "status": "success",
+            "remaining_free_queries": decision.remaining,
+            "reply_length": len(reply),
+            "latency_ms": int((time.monotonic() - started_at) * 1000),
+        },
+    )
     return ChatResponse(
         reply=reply,
         mode="free",

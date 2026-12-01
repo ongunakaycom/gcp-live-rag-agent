@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { signup, login, User } from "@/lib/api";
 
 interface AuthModalProps {
@@ -21,6 +21,13 @@ export default function AuthModal({
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setIsLogin(initialMode === "login");
+      setError(null);
+    }
+  }, [initialMode, open]);
 
   if (!open) return null;
 

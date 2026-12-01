@@ -120,6 +120,11 @@ export default function Home() {
   const handleSend = useCallback(
     async (message: string) => {
       if (isLoading) return;
+      if (!user || !token) {
+        setAuthMode("login");
+        setAuthModalOpen(true);
+        return;
+      }
 
       const userMessage: ChatMessage = {
         id: `user-${Date.now()}`,
@@ -175,10 +180,15 @@ export default function Home() {
 
       setIsLoading(false);
     },
-    [apiKey, apiUrl, clientId, token, isLoading, model, handleLogout]
+    [apiKey, apiUrl, clientId, token, user, isLoading, model, handleLogout]
   );
 
   const isByok = apiKey.trim().length > 0;
+  const isAuthenticated = Boolean(user && token);
+  const openAuthModal = (mode: "login" | "signup") => {
+    setAuthMode(mode);
+    setAuthModalOpen(true);
+  };
 
   return (
     <main className="flex h-screen flex-col overflow-hidden bg-canvas">
@@ -189,7 +199,7 @@ export default function Home() {
         serverReady={serverStatus === "ready"}
         userEmail={user?.email ?? null}
         onOpenByok={() => setByokModalOpen(true)}
-        onOpenAuth={(mode) => setAuthMode(mode)}
+        onOpenAuth={openAuthModal}
         onLogout={handleLogout}
       />
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -210,10 +220,12 @@ export default function Home() {
           <ChatArea
             messages={messages}
             isLoading={isLoading}
+            isAuthenticated={isAuthenticated}
             quotaBlocked={quotaBlocked && !isByok}
             onSend={handleSend}
             onDismissQuotaBanner={() => setQuotaBlocked(false)}
             onOpenByok={() => setByokModalOpen(true)}
+            onOpenAuth={openAuthModal}
           />
         </div>
       </div>
