@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import AuthModal from "@/components/AuthModal";
 import ByokModal from "@/components/ByokModal";
 import ChatArea from "@/components/ChatArea";
 import Header from "@/components/Header";
@@ -8,8 +9,10 @@ import Sidebar from "@/components/Sidebar";
 import {
   ChatMessage,
   ServerStatus,
+  getOrCreateClientId,
   pingHealth,
   sendChat,
+  User,
 } from "@/lib/api";
 
 const DAILY_LIMIT = 3;
@@ -25,7 +28,43 @@ export default function Home() {
   const [quotaBlocked, setQuotaBlocked] = useState(false);
   const [byokModalOpen, setByokModalOpen] = useState(false);
 
+  // Auth state
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [user, setUser] = useState<User | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [clientId, setClientId] = useState("");
+
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+
+  // Restore logged-in user session
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("gcp_rag_auth");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.user && parsed?.token) {
+          setUser(parsed.user);
+          setToken(parsed.token);
+        }
+      }
+    } catch {
+      // ignore malformed storage
+    }
+
+    // Restore/create anonymous client id for free-tier quota tracking
+    const id = getOrCreateClientId();
+    if (id) setClientId(id);
+  }, []);
+
+  // Persist auth session
+  useEffect(() => {
+    if (user && token) {
+      localStorage.setItem("gcp_rag_auth", JSON.stringify({ user, token }));
+    } else {
+      localStorage.removeItem("gcp_rag_auth");
+    }
+  }, [user, token]);
 
   // Restore the BYOK key from sessionStorage (never persisted server-side).
   useEffect(() => {
@@ -63,6 +102,21 @@ export default function Home() {
     sessionStorage.setItem("gemini_model", next);
   };
 
+  const handleAuthSuccess = (userData: User, newToken: string) => {
+    setUser(userData);
+    setToken(newToken);
+    setAuthModalOpen(false);
+    // Pass stored token into sessionStorage so the chat call can read it.
+    sessionStorage.setItem("gcp_rag_token", newToken);
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    setToken(null);
+    sessionStorage.removeItem("gcp_rag_token");
+    setAuthModalOpen(false);
+  };
+
   const handleSend = useCallback(
     async (message: string) => {
       if (isLoading) return;
@@ -75,7 +129,12 @@ export default function Home() {
       setMessages((previous) => [...previous, userMessage]);
       setIsLoading(true);
 
-      const result = await sendChat(apiUrl, message, apiKey, model);
+      const result = await sendChat(apiUrl, message, {
+        clientId,
+        apiKey,
+        model,
+        token: token ?? undefined,
+      });
 
       if (result.ok && result.reply !== undefined) {
         setMessages((previous) => [
@@ -90,6 +149,16 @@ export default function Home() {
         if (result.remaining !== null && result.remaining !== undefined) {
           setRemaining(result.remaining);
         }
+      } else if (result.status === 401) {
+        handleLogout();
+        setMessages((previous) => [
+          ...previous,
+          {
+            id: `assistant-error-${Date.now()}`,
+            role: "assistant",
+            content: `**Error**\n\nYour session expired. Please log in again.`,
+          },
+        ]);
       } else if (result.status === 429) {
         setQuotaBlocked(true);
         setRemaining(0);
@@ -106,7 +175,7 @@ export default function Home() {
 
       setIsLoading(false);
     },
-    [apiKey, apiUrl, isLoading, model]
+    [apiKey, apiUrl, clientId, token, isLoading, model, handleLogout]
   );
 
   const isByok = apiKey.trim().length > 0;
@@ -118,7 +187,10 @@ export default function Home() {
         remaining={remaining}
         dailyLimit={DAILY_LIMIT}
         serverReady={serverStatus === "ready"}
+        userEmail={user?.email ?? null}
         onOpenByok={() => setByokModalOpen(true)}
+        onOpenAuth={(mode) => setAuthMode(mode)}
+        onLogout={handleLogout}
       />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="hidden w-80 shrink-0 lg:block">
@@ -150,6 +222,12 @@ export default function Home() {
         apiKey={apiKey}
         onSave={handleApiKeyChange}
         onClose={() => setByokModalOpen(false)}
+      />
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authMode}
+        onSuccess={handleAuthSuccess}
+        onClose={() => setAuthModalOpen(false)}
       />
     </main>
   );

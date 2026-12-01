@@ -5,7 +5,10 @@ interface HeaderProps {
   remaining: number | null;
   dailyLimit: number;
   serverReady: boolean;
+  userEmail: string | null;
   onOpenByok: () => void;
+  onOpenAuth: (mode: "login" | "signup") => void;
+  onLogout: () => void;
 }
 
 export default function Header({
@@ -13,7 +16,10 @@ export default function Header({
   remaining,
   dailyLimit,
   serverReady,
+  userEmail,
   onOpenByok,
+  onOpenAuth,
+  onLogout,
 }: HeaderProps) {
   const remainingValue = remaining ?? dailyLimit;
 
@@ -57,6 +63,37 @@ export default function Header({
         >
           API Key (BYOK)
         </button>
+
+        {userEmail ? (
+          <div className="flex items-center gap-2 rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px]">
+            <span className="font-medium text-ink-primary truncate max-w-[140px]">{userEmail}</span>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="text-ink-passive hover:text-danger font-medium transition-colors"
+              title="Log out"
+            >
+              Logout
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onOpenAuth("login")}
+              className="rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary"
+            >
+              Log In
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenAuth("signup")}
+              className="rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-canvas transition-colors hover:bg-accent-hover"
+            >
+              Sign Up
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

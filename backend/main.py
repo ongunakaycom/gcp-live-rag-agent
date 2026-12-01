@@ -3,19 +3,26 @@
 Endpoints:
     GET  /health  - readiness probe used by the frontend to wake the server
     POST /chat    - run the Google ADK agent (BYOK or Free Tier mode)
+    POST /auth/signup  - register a new user
+    POST /auth/login   - log in
+    GET  /auth/me      - get current user info
 """
 
 from __future__ import annotations
 
 import asyncio
+import bcrypt
 import logging
 import os
 import uuid
-from typing import Optional
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Any, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.adk.agents import LlmAgent
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
@@ -23,7 +30,27 @@ from google.genai import types as genai_types
 from pydantic import BaseModel, Field
 
 from agent.rag_tool import make_rag_tool
-from rate_limiter import limiter
+
+from config import settings
+from mongo import ensure_indexes, mongo_state
+from quota import QuotaDecision, QuotaService
+from security import (
+    SecurityMiddleware,
+    IdentityService,
+    InMemoryBurstLimiter,
+    USERS_COLLECTION,
+    create_access_token,
+    decode_access_token,
+    extract_bearer_token,
+    get_client_ip,
+    hash_password,
+    parse_bool_header,
+    redact_secrets,
+    seconds_until_utc_midnight,
+    validate_api_key,
+    validate_client_id,
+    verify_password,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s")
 logger = logging.getLogger("gcp-live-rag-agent")
@@ -65,7 +92,40 @@ app = FastAPI(
     title="GCP & Kubernetes Live RAG Agent",
     description="Google ADK agent with live Firestore Vector Search over the official GCP docs.",
     version="1.0.0",
+    lifespan=lifespan,
 )
+
+oauth2_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(oauth2_scheme),
+) -> Optional[dict]:
+    """Decode the bearer JWT and return the current user, or ``None`` if unauthenticated."""
+    if not credentials:
+        return None
+    token = credentials.credentials
+    try:
+        payload = decode_access_token(token, settings=settings)
+        return {"user_id": payload["sub"], "email": payload["email"]}
+    except Exception:  # noqa: BLE001 - invalid/expired token -> unauthenticated
+        return None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # On startup: connect to MongoDB, ensure indexes
+    connected = await mongo_state.connect()
+    if connected:
+        logger.info("MongoDB connected")
+        await ensure_indexes()
+    else:
+        logger.warning("Starting without MongoDB")
+    
+    yield
+    
+    # On shutdown: close MongoDB connection
+    await mongo_state.close()
 
 app.add_middleware(
     CORSMiddleware,
@@ -94,6 +154,26 @@ class ChatResponse(BaseModel):
     mode: str  # "byok" or "free"
     model: str
     remaining_free_queries: Optional[int] = None
+
+
+class SignupRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=255)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=255)
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class MeResponse(BaseModel):
+    user_id: str
+    email: str
 
 
 # The ADK Runner reads the Gemini key from GOOGLE_API_KEY, which is process
@@ -154,12 +234,72 @@ async def _run_agent(message: str, api_key: str, model_id: str) -> str:
     return final_text
 
 
+@app.post("/auth/signup", response_model=AuthResponse)
+async def signup(payload: SignupRequest) -> AuthResponse:
+    """Register a new user with email + password."""
+    db = await mongo_state.get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB unavailable")
+
+    existing = await db[USERS_COLLECTION].find_one({"email": payload.email})
+    if existing:
+        raise HTTPException(status_code=400, detail="User already exists")
+
+    password_hash = hash_password(payload.password)
+    result = await db[USERS_COLLECTION].insert_one(
+        {
+            "email": payload.email,
+            "password_hash": password_hash,
+            "created_at": datetime.now(timezone.utc),
+        }
+    )
+
+    token = create_access_token(
+        data={"sub": str(result.inserted_id), "email": payload.email},
+        settings=settings,
+    )
+    return AuthResponse(access_token=token, token_type="bearer")
+
+
+@app.post("/auth/login", response_model=AuthResponse)
+async def login(payload: LoginRequest) -> AuthResponse:
+    """Log in with email + password and return a JWT access token."""
+    db = await mongo_state.get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB unavailable")
+
+    doc = await db[USERS_COLLECTION].find_one({"email": payload.email})
+    if doc is None or not verify_password(payload.password, doc["password_hash"]):
+        raise HTTPException(status_code=400, detail="Invalid credentials")
+
+    token = create_access_token(
+        data={"sub": str(doc["_id"]), "email": doc["email"]},
+        settings=settings,
+    )
+    return AuthResponse(access_token=token, token_type="bearer")
+
+
+@app.get("/auth/me", response_model=MeResponse)
+async def me(
+    current_user: Optional[dict] = Depends(get_current_user),
+) -> MeResponse:
+    """Return the current authenticated user's info."""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return MeResponse(user_id=current_user["user_id"], email=current_user["email"])
+
+
 @app.post("/chat")
 async def chat(
     payload: ChatRequest,
     request: Request,
+    current_user: Optional[dict] = Depends(get_current_user),
     x_gemini_api_key: Optional[str] = Header(default=None, alias="x-gemini-api-key"),
 ) -> ChatResponse:
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    user_id = current_user["user_id"]
     user_key = (x_gemini_api_key or "").strip()
     client_ip = _client_ip(request)
 
@@ -169,46 +309,77 @@ async def chat(
         api_key = user_key
         mode = "byok"
         remaining = None
-    else:
-        # Free tier mode: server demo key, economic model, IP + global quota.
-        server_key = os.getenv("SERVER_DEMO_API_KEY", "").strip()
-        if not server_key:
+
+        try:
+            async with _agent_lock:
+                reply = await _run_agent(payload.message, api_key, model_id)
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001 - normalize upstream failures
+            logger.warning("Agent run failed: %s", error)
             raise HTTPException(
-                status_code=503,
-                detail=(
-                    "Free tier is temporarily unavailable because no server demo "
-                    "key is configured. Please use your own Gemini API key."
-                ),
-            )
-        allowed, error_message, remaining = limiter.check(client_ip)
-        if not allowed:
-            raise HTTPException(status_code=429, detail=error_message)
-        model_id = FREE_TIER_MODEL
-        api_key = server_key
-        mode = "free"
+                status_code=502,
+                detail=f"Agent request failed: {error}",
+            ) from error
+
+        return ChatResponse(
+            reply=reply,
+            mode=mode,
+            model=model_id,
+            remaining_free_queries=remaining,
+        )
+
+    # Free tier mode: server demo key, economic model, per-user daily quota.
+    server_key = os.getenv("SERVER_DEMO_API_KEY", "").strip()
+    if not server_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Free tier is temporarily unavailable because no server demo "
+                "key is configured. Please use your own Gemini API key."
+            ),
+        )
+
+    # Resolve the authenticated user's identity for quota tracking.
+    try:
+        identity_service = IdentityService(lambda: mongo_state.get_db(), settings)
+        pepper = await identity_service.pepper()
+        identity = identity_service.resolve(
+            None,
+            client_ip,
+            pepper,
+            user_id=user_id,
+            user_email=current_user.get("email"),
+        )
+    except RuntimeError as error:
+        # MongoDB is down and no QUOTA_HASH_PEPPER env var is configured.
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    quota_service = QuotaService(mongo_state, settings)
+    decision = await quota_service.reserve(identity)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=decision.detail or "Daily free quota exceeded.",
+        )
 
     try:
         async with _agent_lock:
-            reply = await _run_agent(payload.message, api_key, model_id)
+            reply = await _run_agent(payload.message, server_key, FREE_TIER_MODEL)
     except HTTPException:
+        await quota_service.refund(decision)
         raise
     except Exception as error:  # noqa: BLE001 - normalize upstream failures
+        await quota_service.refund(decision)
         logger.warning("Agent run failed: %s", error)
         raise HTTPException(
             status_code=502,
             detail=f"Agent request failed: {error}",
         ) from error
 
-    response = ChatResponse(
+    return ChatResponse(
         reply=reply,
-        mode=mode,
-        model=model_id,
-        remaining_free_queries=remaining,
+        mode="free",
+        model=FREE_TIER_MODEL,
+        remaining_free_queries=decision.remaining,
     )
-    if remaining is not None:
-        response_headers = {
-            "X-RateLimit-Limit": "3",
-            "X-RateLimit-Remaining": str(remaining),
-        }
-        return JSONResponse(content=response.model_dump(), headers=response_headers)
-    return response
