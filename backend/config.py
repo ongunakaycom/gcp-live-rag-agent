@@ -133,8 +133,10 @@ class Settings:
                 "(or unset, in which case a random pepper is stored in MongoDB)."
             )
 
+        mongo_uri = (_raw("MONGO_URI") or _raw("MONGODB_URI")).strip("\"' ") or "mongodb://127.0.0.1:27017"
+
         return cls(
-            mongo_uri=_raw("MONGO_URI") or _raw("MONGODB_URI") or "mongodb://127.0.0.1:27017",
+            mongo_uri=mongo_uri,
             mongo_db_name=db_name,
             mongo_timeout_ms=_int("MONGO_TIMEOUT_MS", 3000, minimum=250, maximum=30000),
             quota_user_daily_limit=_int("DAILY_USER_LIMIT", 3, minimum=1, maximum=1000),

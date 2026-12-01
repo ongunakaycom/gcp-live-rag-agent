@@ -77,8 +77,9 @@ class MongoState:
             return True
 
         self._last_attempt = time.monotonic()
-        client = self._new_client()
+        client: Optional[AsyncMongoClient] = None
         try:
+            client = self._new_client()
             await client.admin.command("ping")
         except Exception as error:  # noqa: BLE001 - any driver error means offline
             self._last_error = redact_secrets(str(error))
@@ -88,10 +89,11 @@ class MongoState:
                 redact_mongo_uri(self._uri),
                 self._last_error,
             )
-            try:
-                await client.close()
-            except Exception:  # noqa: BLE001
-                pass
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:  # noqa: BLE001
+                    pass
             return False
 
         self._client = client
