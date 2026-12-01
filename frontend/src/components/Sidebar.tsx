@@ -3,6 +3,7 @@
 import { MODELS, QUICK_PROMPTS } from "@/lib/api";
 
 interface SidebarProps {
+  isAuthenticated: boolean;
   isByok: boolean;
   remaining: number | null;
   dailyLimit: number;
@@ -15,6 +16,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({
+  isAuthenticated,
   isByok,
   remaining,
   dailyLimit,
@@ -64,36 +66,38 @@ export default function Sidebar({
         </div>
       </div>
 
-      <div>
-        <label
-          htmlFor="api-key-input"
-          className="text-xs font-medium uppercase tracking-wide text-ink-passive"
-        >
-          Gemini API Key (BYOK)
-        </label>
-        <input
-          id="api-key-input"
-          type="password"
-          value={apiKey}
-          onChange={(event) => onApiKeyChange(event.target.value)}
-          placeholder="Enter your Gemini API Key..."
-          autoComplete="off"
-          spellCheck={false}
-          className="mt-2 w-full rounded-lg border border-subtle bg-canvas px-3 py-2 font-mono text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
-        />
-        <a
-          href="https://aistudio.google.com/app/apikey"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mt-2 inline-block text-xs text-accent hover:underline"
-        >
-          Get a free key from Google AI Studio →
-        </a>
-        <p className="mt-2 break-words text-[11px] leading-relaxed text-ink-passive">
-          Your key is stored locally in your browser session and never saved on
-          our servers.
-        </p>
-      </div>
+      {isAuthenticated && (
+        <div>
+          <label
+            htmlFor="api-key-input"
+            className="text-xs font-medium uppercase tracking-wide text-ink-passive"
+          >
+            Gemini API Key (BYOK)
+          </label>
+          <input
+            id="api-key-input"
+            type="password"
+            value={apiKey}
+            onChange={(event) => onApiKeyChange(event.target.value)}
+            placeholder="Enter your Gemini API Key..."
+            autoComplete="off"
+            spellCheck={false}
+            className="mt-2 w-full rounded-lg border border-subtle bg-canvas px-3 py-2 font-mono text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
+          />
+          <a
+            href="https://aistudio.google.com/app/apikey"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-2 inline-block text-xs text-accent hover:underline"
+          >
+            Get a free key from Google AI Studio →
+          </a>
+          <p className="mt-2 break-words text-[11px] leading-relaxed text-ink-passive">
+            Your key is stored locally in your browser session and never saved on
+            our servers.
+          </p>
+        </div>
+      )}
 
       <div>
         <span className="text-xs font-medium uppercase tracking-wide text-ink-passive">

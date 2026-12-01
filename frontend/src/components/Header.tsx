@@ -56,13 +56,15 @@ export default function Header({
             ? "BYOK Unlimited"
             : `${remainingValue}/${dailyLimit} Free Queries`}
         </span>
-        <button
-          type="button"
-          onClick={onOpenByok}
-          className="rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary"
-        >
-          API Key (BYOK)
-        </button>
+        {userEmail && (
+          <button
+            type="button"
+            onClick={onOpenByok}
+            className="rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary"
+          >
+            API Key (BYOK)
+          </button>
+        )}
 
         {userEmail ? (
           <div className="flex items-center gap-2 rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px]">

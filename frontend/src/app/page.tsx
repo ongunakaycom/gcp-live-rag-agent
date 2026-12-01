@@ -205,6 +205,7 @@ export default function Home() {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="hidden w-80 shrink-0 lg:block">
           <Sidebar
+            isAuthenticated={isAuthenticated}
             isByok={isByok}
             remaining={remaining}
             dailyLimit={DAILY_LIMIT}
@@ -229,12 +230,14 @@ export default function Home() {
           />
         </div>
       </div>
-      <ByokModal
-        open={byokModalOpen}
-        apiKey={apiKey}
-        onSave={handleApiKeyChange}
-        onClose={() => setByokModalOpen(false)}
-      />
+      {isAuthenticated && (
+        <ByokModal
+          open={byokModalOpen}
+          apiKey={apiKey}
+          onSave={handleApiKeyChange}
+          onClose={() => setByokModalOpen(false)}
+        />
+      )}
       <AuthModal
         open={authModalOpen}
         initialMode={authMode}
