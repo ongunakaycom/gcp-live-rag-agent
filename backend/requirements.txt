@@ -10,7 +10,7 @@ firebase-admin==6.6.0
 google-cloud-firestore==2.34.1
 requests==2.32.5
 beautifulsoup4==4.12.3
-markdownify==0.14.1
+markdownify==1.2.4
 python-dotenv==1.0.1
 pymongo==4.20.2
 cryptography==50.0.2
