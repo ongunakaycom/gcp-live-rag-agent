@@ -4,7 +4,7 @@
 fastapi==0.165.0
 uvicorn[standard]==0.55.0
 pydantic==2.14.4
-google-adk==1.9.0
+google-adk==2.16.0
 google-genai==1.75.0
 firebase-admin==6.6.0
 google-cloud-firestore==2.34.1
