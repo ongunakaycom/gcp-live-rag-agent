@@ -7,7 +7,7 @@ pydantic==2.14.4
 google-adk==1.9.0
 google-genai==1.75.0
 firebase-admin==6.6.0
-google-cloud-firestore==2.34.1
+google-cloud-firestore==2.34.2
 requests==2.32.5
 beautifulsoup4==4.12.3
 markdownify==0.14.1
