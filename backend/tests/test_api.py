@@ -307,10 +307,14 @@ async def test_health_reports_security_dependencies(client):
 
 def _capture_verification_token(monkeypatch):
     """Monkeypatch the mailer so the server-generated verification token is
-    captured and returned to the test (it is never exposed by the API)."""
+    captured and returned to the test (it is never exposed by the API).
+
+    ``send_verification_email`` is a plain (non-async) function called without
+    ``await`` in ``main``, so the fake must be sync too.
+    """
     captured: dict[str, str] = {}
 
-    async def fake_send(
+    def fake_send(
         *,
         to_email: str,
         verification_token: str,
