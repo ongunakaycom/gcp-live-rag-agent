@@ -86,7 +86,76 @@ def test_send_verification_email_success(smtp):
     assert msg["Subject"] == "Verify your email address - GCP Live RAG Agent"
     assert msg["To"] == "user@example.com"
     body = _message_body(msg)
-    assert "http://localhost:3000/verify?token=secret-token-123" in body
+    assert "http://localhost:3000?token=secret-token-123" in body
+    assert "/verify" not in body
+
+
+def test_send_verification_email_when_smtp_not_configured():
+    class NoCreds:
+        smtp_host = "smtp.gmail.com"
+        smtp_port = 587
+        smtp_user = None
+        smtp_app_password = None
+        smtp_from = "info@ongunakay.com"
+
+    success = send_verification_email(
+        to_email="user@example.com",
+        verification_token="secret-token-123",
+        frontend_url="http://localhost:3000",
+        settings=NoCreds(),
+    )
+    assert success is False
+
+
+def test_send_verification_email_smtp_failure_returns_false(smtp, monkeypatch):
+    class ExplodingSMTP:
+        def __init__(self, host, port, timeout=15):
+            raise smtplib.SMTPConnectError(421, "service unavailable")
+
+        def __enter__(self):
+            raise smtplib.SMTPConnectError(421, "service unavailable")
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    monkeypatch.setattr(smtplib, "SMTP", ExplodingSMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", ExplodingSMTP)
+
+    settings = FakeSettings()
+    success = send_verification_email(
+        to_email="user@example.com",
+        verification_token="secret-token-123",
+        frontend_url="http://localhost:3000",
+        settings=settings,
+    )
+    assert success is False
+
+
+def test_send_admin_notification_failure_does_not_crash(smtp, monkeypatch, caplog):
+    class ExplodingSMTP:
+        def __init__(self, host, port, timeout=15):
+            raise smtplib.SMTPConnectError(421, "service unavailable")
+
+        def __enter__(self):
+            raise smtplib.SMTPConnectError(421, "service unavailable")
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    monkeypatch.setattr(smtplib, "SMTP", ExplodingSMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", ExplodingSMTP)
+
+    settings = FakeSettings()
+    # Should not raise even though SMTP fails.
+    success = send_admin_notification(
+        new_user_email="newuser@example.com",
+        user_id="user_12345",
+        created_at=datetime.now(timezone.utc),
+        settings=settings,
+    )
+    assert success is False
+    # A warning is logged (cleanly, no crash).
+    assert "Admin notification dispatch failed" in caplog.text or "Failed to send email" in caplog.text
 
 
 def test_send_admin_notification_success(smtp):

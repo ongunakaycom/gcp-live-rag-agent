@@ -14,7 +14,8 @@ import {
 
 interface AuthModalProps {
   open: boolean;
-  initialMode?: "login" | "signup";
+  initialMode?: "login" | "signup" | "verify";
+  initialToken?: string | null;
   onSuccess: (user: User, token: string) => void;
   onClose: () => void;
 }
@@ -24,6 +25,7 @@ type Mode = "login" | "signup" | "verify";
 export default function AuthModal({
   open,
   initialMode = "login",
+  initialToken,
   onSuccess,
   onClose,
 }: AuthModalProps) {
@@ -38,14 +40,25 @@ export default function AuthModal({
 
   useEffect(() => {
     if (!open) return;
-    setIsLoginMode(initialMode === "login" ? "login" : "signup", false);
-    setError(null);
-    // A verification link from the email (?token=...) was opened directly.
-    const token = searchParams?.get("token");
-    if (token) {
-      void handleVerifyToken(token);
+    if (initialMode === "verify") {
+      setMode("verify");
+    } else {
+      setIsLoginMode(initialMode === "login" ? "login" : "signup", false);
     }
-  }, [initialMode, open, searchParams]);
+    setError(null);
+    // A verification token passed from the page (a ?token=... link was opened
+    // directly) — verify it now.
+    if (initialToken) {
+      void handleVerifyToken(initialToken);
+    } else {
+      // Fallback: a ?token=... still present in the URL (e.g. AuthModal used
+      // standalone without the page clearing it first).
+      const token = searchParams?.get("token");
+      if (token) {
+        void handleVerifyToken(token);
+      }
+    }
+  }, [initialMode, initialToken, open, searchParams]);
 
   function setIsLoginMode(next: Mode, fromUrl: boolean) {
     if (fromUrl || mode !== next) setMode(next);

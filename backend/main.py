@@ -510,7 +510,7 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
     )
 
     try:
-        send_verification_email(
+        sent = send_verification_email(
             to_email=payload.email,
             verification_token=token,
             frontend_url=_frontend_url(),
@@ -519,6 +519,14 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
     except Exception as error:  # noqa: BLE001
         logger.warning("Resend verification email failed: %s", redact_secrets(str(error)))
         raise HTTPException(status_code=502, detail="Verification email could not be sent.")
+    if not sent:
+        # SMTP credentials not configured or the upstream mail server rejected
+        # the message. Do not pretend the email was sent.
+        logger.warning("Verification email not sent to %s: SMTP not configured or delivery failed", payload.email)
+        raise HTTPException(
+            status_code=502,
+            detail="Verification email could not be sent. Please try again later or contact support.",
+        )
 
     await log_activity(
         mongo_state.get_db,

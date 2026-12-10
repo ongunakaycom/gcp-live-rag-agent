@@ -74,7 +74,10 @@ def send_verification_email(
     settings: Settings,
 ) -> bool:
     """Send account email verification link."""
-    verify_link = f"{frontend_url.rstrip('/')}/verify?token={verification_token}"
+    # The frontend hosts the verification UI on its root page (AuthModal reads
+    # the ``?token=`` query param), so the link points there rather than to a
+    # non-existent ``/verify`` route. FRONTEND_URL must be set in production.
+    verify_link = f"{frontend_url.rstrip('/')}?token={verification_token}"
     subject = "Verify your email address - GCP Live RAG Agent"
     text = (
         f"Hello,\n\n"

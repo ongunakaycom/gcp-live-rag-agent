@@ -27,7 +27,8 @@ export default function Home() {
 
   // Auth state
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "signup">("login");
+  const [authMode, setAuthMode] = useState<"login" | "signup" | "verify">("login");
+  const [verifyToken, setVerifyToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [clientId, setClientId] = useState("");
@@ -52,6 +53,21 @@ export default function Home() {
     // Restore/create anonymous client id for free-tier quota tracking
     const id = getOrCreateClientId();
     if (id) setClientId(id);
+  }, []);
+
+  // A verification link from the email (?token=...) opened directly in the
+  // browser: open the modal in verify mode so the user can confirm their email.
+  // Clear the token from the URL so a refresh doesn't re-trigger verification.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get("token");
+    if (token) {
+      setVerifyToken(token);
+      setAuthMode("verify");
+      setAuthModalOpen(true);
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
   }, []);
 
   // Persist auth session
@@ -214,6 +230,7 @@ export default function Home() {
         <AuthModal
           open={authModalOpen}
           initialMode={authMode}
+          initialToken={verifyToken}
           onSuccess={handleAuthSuccess}
           onClose={() => setAuthModalOpen(false)}
         />

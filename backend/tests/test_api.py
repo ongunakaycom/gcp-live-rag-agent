@@ -13,11 +13,12 @@ Covers:
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from conftest import new_client_id
+from security import hash_password
 
 
 # ---------------------------------------------------------------------------
@@ -297,3 +298,135 @@ async def test_health_reports_security_dependencies(client):
     assert body["status"] == "ok"
     assert body["mongodb"] == "ok"
     assert body["quota"] == "enforced"
+
+
+# ---------------------------------------------------------------------------
+# Verification token flow (single-use, time-limited)
+# ---------------------------------------------------------------------------
+
+
+def _capture_verification_token(monkeypatch):
+    """Monkeypatch the mailer so the server-generated verification token is
+    captured and returned to the test (it is never exposed by the API)."""
+    captured: dict[str, str] = {}
+
+    async def fake_send(
+        *,
+        to_email: str,
+        verification_token: str,
+        frontend_url: str,
+        settings,
+    ) -> bool:
+        captured["token"] = verification_token
+        return True
+
+    monkeypatch.setattr("main.send_verification_email", fake_send)
+    return captured
+
+
+async def test_valid_verification_token_marks_account_verified_and_is_single_use(
+    client, monkeypatch
+):
+    captured = _capture_verification_token(monkeypatch)
+
+    signup = await client.post(
+        "/auth/signup", json={"email": "verify@example.com", "password": "password123"}
+    )
+    assert signup.status_code == 200, signup.text
+    token = captured.get("token")
+    assert token, "verification token should have been generated"
+
+    # First verification succeeds.
+    verified = await client.get(f"/auth/verify?token={token}")
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["status"] == "verified"
+
+    # Reusing the same token is rejected (single-use).
+    reused = await client.get(f"/auth/verify?token={token}")
+    assert reused.status_code == 400
+    assert reused.json()["detail"].startswith("Invalid or expired")
+
+    # The account can now log in.
+    login = await client.post(
+        "/auth/login", json={"email": "verify@example.com", "password": "password123"}
+    )
+    assert login.status_code == 200, login.text
+
+
+async def test_expired_verification_token_is_rejected(client):
+    import main
+    from security import USERS_COLLECTION
+
+    db = await main.mongo_state.get_db()
+
+    token = "expired-token"
+    now = datetime.now(timezone.utc)
+    expired_at = now - timedelta(seconds=60)
+    await db[USERS_COLLECTION].insert_one(
+        {
+            "email": "expired@example.com",
+            "password_hash": hash_password("password123"),
+            "email_verified": False,
+            "verification_token_hash": hash_password(token),
+            "verification_token_expires_at": expired_at,
+            "created_at": now,
+        }
+    )
+
+    response = await client.get(f"/auth/verify?token={token}")
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("Invalid or expired")
+
+
+# ---------------------------------------------------------------------------
+# Resend verification (cooldown + SMTP failure handling)
+# ---------------------------------------------------------------------------
+
+
+async def test_resend_verification_rate_limited(client, monkeypatch):
+    _capture_verification_token(monkeypatch)  # make send return True
+
+    await client.post(
+        "/auth/signup", json={"email": "resend@example.com", "password": "password123"}
+    )
+
+    # First resend after signup is allowed (no last_sent_at yet).
+    first = await client.post(
+        "/auth/resend-verification", json={"email": "resend@example.com"}
+    )
+    assert first.status_code == 200, first.text
+
+    # Immediate second resend is rate limited.
+    second = await client.post(
+        "/auth/resend-verification", json={"email": "resend@example.com"}
+    )
+    assert second.status_code == 429, second.text
+    assert second.json()["detail"] == "VERIFICATION_RESEND_RATE_LIMITED"
+    assert "retry-after" in second.headers
+    assert int(second.headers["retry-after"]) > 0
+
+
+async def test_resend_verification_when_smtp_unconfigured_returns_502(client):
+    # conftest does not set SMTP_USER/SMTP_APP_PASSWORD, so delivery fails.
+    await client.post(
+        "/auth/signup", json={"email": "smtp@example.com", "password": "password123"}
+    )
+    response = await client.post(
+        "/auth/resend-verification", json={"email": "smtp@example.com"}
+    )
+    assert response.status_code == 502, response.text
+
+
+# ---------------------------------------------------------------------------
+# Auth gating
+# ---------------------------------------------------------------------------
+
+
+async def test_unauthenticated_chat_is_rejected(client):
+    response = await client.post(
+        "/chat",
+        json={"message": "hello"},
+        headers={"x-client-id": new_client_id()},
+    )
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Authentication required"
