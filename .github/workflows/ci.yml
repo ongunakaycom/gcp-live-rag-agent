@@ -15,15 +15,11 @@ jobs:
     timeout-minutes: 15
     services:
       # MongoDB for DB-backed auth/quota/verification tests.
+      # Readiness is polled by the "Wait for MongoDB" step below.
       mongo:
         image: mongo:7
         ports:
           - "27017:27017"
-        options: >-
-          --health-cmd "mongosh --quiet --eval db.adminCommand('ping').ok"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
 
     steps:
       - name: Check out repository
