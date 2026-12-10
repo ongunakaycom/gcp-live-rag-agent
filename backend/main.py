@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import bcrypt
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -560,7 +560,10 @@ async def quota(request: Request) -> dict[str, Any]:
     Never creates a document. The same client-id based identity is used by
     /chat so the displayed remainder matches the consumed budget.
     """
-    client_id = validate_client_id(request.headers.get("x-client-id"))
+    try:
+        client_id = validate_client_id(request.headers.get("x-client-id"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="INVALID_CLIENT_ID")
     if client_id is None:
         raise HTTPException(status_code=400, detail="INVALID_CLIENT_ID")
 
@@ -602,9 +605,8 @@ async def health() -> dict[str, str]:
 async def chat(
     payload: ChatRequest,
     request: Request,
-    response: Response,
     current_user: dict = Depends(require_verified_user),
-) -> ChatResponse:
+) -> JSONResponse:
     client_id = validate_client_id(request.headers.get("x-client-id"))
     if client_id is None:
         raise HTTPException(status_code=400, detail="INVALID_CLIENT_ID")
@@ -645,8 +647,6 @@ async def chat(
             client_id,
             client_ip,
             pepper,
-            user_id=user_id,
-            user_email=user_email,
         )
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -668,13 +668,15 @@ async def chat(
                 "status": "quota_exceeded",
             },
         )
-        response.headers["X-Ratelimit-Limit"] = str(settings.quota_user_daily_limit)
-        response.headers["X-Ratelimit-Remaining"] = "0"
-        response.headers["X-Ratelimit-Reset"] = str(int((decision.retry_after or 0) + time.monotonic()))
-        raise HTTPException(
+        return JSONResponse(
             status_code=429,
-            detail=decision.detail or "Daily free quota exceeded.",
-            headers={"Retry-After": str(decision.retry_after or 0)},
+            content={"detail": decision.detail or "Daily free quota exceeded."},
+            headers={
+                "X-Ratelimit-Limit": str(settings.quota_user_daily_limit),
+                "X-Ratelimit-Remaining": "0",
+                "X-Ratelimit-Reset": str(int((decision.retry_after or 0) + time.monotonic())),
+                "Retry-After": str(decision.retry_after or 0),
+            },
         )
 
     try:
@@ -691,9 +693,11 @@ async def chat(
             detail=f"Agent request failed (Reference: {ref}): {redact_secrets(str(error))}",
         ) from error
 
-    response.headers["X-Ratelimit-Limit"] = str(settings.quota_user_daily_limit)
-    response.headers["X-Ratelimit-Remaining"] = str(decision.remaining)
-    response.headers["X-Ratelimit-Reset"] = str(int((decision.retry_after or 0) + time.monotonic()))
+    response_headers = {
+        "X-Ratelimit-Limit": str(settings.quota_user_daily_limit),
+        "X-Ratelimit-Remaining": str(decision.remaining),
+        "X-Ratelimit-Reset": str(int((decision.retry_after or 0) + time.monotonic())),
+    }
 
     await log_activity(
         mongo_state.get_db,
@@ -712,9 +716,13 @@ async def chat(
             "latency_ms": int((time.monotonic() - started_at) * 1000),
         },
     )
-    return ChatResponse(
-        reply=reply,
-        mode="free",
-        model=GROQ_FREE_TIER_MODEL,
-        remaining_free_queries=decision.remaining,
+    return JSONResponse(
+        status_code=200,
+        content={
+            "reply": reply,
+            "mode": "free",
+            "model": GROQ_FREE_TIER_MODEL,
+            "remaining_free_queries": decision.remaining,
+        },
+        headers=response_headers,
     )
