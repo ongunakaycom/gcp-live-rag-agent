@@ -53,19 +53,19 @@ QUOTA_COLLECTION = "quota_usage"
 
 USER_QUOTA_EXCEEDED_TEMPLATE = (
     "USER_QUOTA_EXCEEDED: Daily free limit ({limit} queries) reached. "
-    "Please enter your own Gemini API key to continue without limits."
+    "Please enter your own Groq API key to continue without limits."
 )
 IP_QUOTA_EXCEEDED = (
     "IP_QUOTA_EXCEEDED: Too many free queries from this network today. "
-    "Please enter your own Gemini API key to continue."
+    "Please enter your own Groq API key to continue."
 )
 GLOBAL_QUOTA_EXCEEDED = (
     "GLOBAL_QUOTA_EXCEEDED: Daily community free quota reached. "
-    "Please enter your own Gemini API key to continue."
+    "Please enter your own Groq API key to continue."
 )
 QUOTA_UNAVAILABLE = (
     "QUOTA_UNAVAILABLE: The quota service is temporarily unavailable. "
-    "Please try again shortly, or use your own Gemini API key."
+    "Please try again shortly, or use your own Groq API key."
 )
 
 

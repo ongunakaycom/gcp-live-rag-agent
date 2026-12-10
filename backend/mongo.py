@@ -3,7 +3,6 @@
 The project uses MongoDB for two security-sensitive concerns:
 
 * ``quota_usage``  - atomic daily free-tier counters (per user, per IP, global)
-* ``byok_keys``    - AES-256-GCM encrypted bring-your-own-key envelopes
 * ``security_settings`` - the persisted quota-hash pepper (if not provided env)
 
 Firestore remains the vector store for the documentation corpus. MongoDB is
@@ -25,7 +24,6 @@ from security import redact_secrets
 logger = logging.getLogger(__name__)
 
 QUOTA_COLLECTION = "quota_usage"
-BYOK_COLLECTION = "byok_keys"
 ACTIVITY_COLLECTION = "activity_logs"
 
 
@@ -148,11 +146,6 @@ class MongoState:
             await db[QUOTA_COLLECTION].create_index(
                 [("scope", 1), ("day", 1)],
                 name="quota_scope_day",
-            )
-            await db[BYOK_COLLECTION].create_index(
-                "expires_at",
-                expireAfterSeconds=0,
-                name="byok_ttl",
             )
             await db[ACTIVITY_COLLECTION].create_index(
                 [("created_at", -1)],

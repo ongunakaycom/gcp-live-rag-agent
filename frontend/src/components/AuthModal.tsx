@@ -1,7 +1,16 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { signup, login, User } from "@/lib/api";
+import { useSearchParams } from "next/navigation";
+import {
+  signup,
+  login,
+  fetchMe,
+  verifyEmail,
+  resendVerification,
+  User,
+  AuthResult,
+} from "@/lib/api";
 
 interface AuthModalProps {
   open: boolean;
@@ -10,24 +19,37 @@ interface AuthModalProps {
   onClose: () => void;
 }
 
+type Mode = "login" | "signup" | "verify";
+
 export default function AuthModal({
   open,
   initialMode = "login",
   onSuccess,
   onClose,
 }: AuthModalProps) {
-  const [isLogin, setIsLogin] = useState(initialMode === "login");
+  const searchParams = useSearchParams();
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [verifyEmailValue, setVerifyEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [verified, setVerified] = useState(false);
 
   useEffect(() => {
-    if (open) {
-      setIsLogin(initialMode === "login");
-      setError(null);
+    if (!open) return;
+    setIsLoginMode(initialMode === "login" ? "login" : "signup", false);
+    setError(null);
+    // A verification link from the email (?token=...) was opened directly.
+    const token = searchParams?.get("token");
+    if (token) {
+      void handleVerifyToken(token);
     }
-  }, [initialMode, open]);
+  }, [initialMode, open, searchParams]);
+
+  function setIsLoginMode(next: Mode, fromUrl: boolean) {
+    if (fromUrl || mode !== next) setMode(next);
+  }
 
   if (!open) return null;
 
@@ -37,33 +59,98 @@ export default function AuthModal({
     setIsLoading(true);
 
     const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-    const res = isLogin
+    const res: AuthResult = mode === "login"
       ? await login(apiUrl, email, password)
       : await signup(apiUrl, email, password);
 
     setIsLoading(false);
 
     if (res.ok && res.access_token) {
-      // Fetch current user details
-      const meRes = await fetch(`${apiUrl}/auth/me`, {
-        headers: { Authorization: `Bearer ${res.access_token}` },
-      });
-      if (meRes.ok) {
-        const userData = await meRes.json();
-        onSuccess(userData, res.access_token);
-        onClose();
+      // After signup/login, confirm verification status before granting access.
+      const userData = await fetchMe(apiUrl, res.access_token);
+      if (userData) {
+        if (userData.email_verified) {
+          onSuccess(userData, res.access_token);
+          onClose();
+          return;
+        }
+        // Account exists but is not yet verified: guide the user to verify.
+        setVerifyEmail(userData.email);
+        setMode("verify");
+        setError(
+          "Please verify your email address before signing in. Check your inbox."
+        );
         return;
       }
     }
 
-    setError(res.detail ?? "Authentication failed. Please check your credentials.");
+    // Surface verification-gating errors clearly.
+    if (res.status === 403 && res.detail === "EMAIL_NOT_VERIFIED") {
+      setVerifyEmail(email);
+      setMode("verify");
+      setError("Please verify your email address before signing in.");
+    } else {
+      setError(res.detail ?? "Authentication failed. Please check your credentials.");
+    }
+  };
+
+  const handleResend = async () => {
+    setError(null);
+    setIsLoading(true);
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+    const res = await resendVerification(apiUrl, verifyEmailValue || email);
+    setIsLoading(false);
+    if (res.ok) {
+      setError(null);
+      setMode("verify");
+      return;
+    }
+    setError(res.detail ?? "Could not resend verification email.");
+  };
+
+  const handleCheckVerified = async () => {
+    setError(null);
+    setIsLoading(true);
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+    // Re-use the token from the last login/signup if we have one stored; otherwise
+    // ask the user to log in again once they've clicked the link in their inbox.
+    const token = sessionStorage.getItem("gcp_rag_token");
+    if (token) {
+      const userData = await fetchMe(apiUrl, token);
+      if (userData?.email_verified) {
+        setVerified(true);
+        onSuccess(userData, token);
+        onClose();
+        return;
+      }
+    }
+    setIsLoading(false);
+    setError(
+      "Not verified yet. Please open the verification link from your inbox, then click Continue."
+    );
+  };
+
+  const handleVerifyToken = async (token: string) => {
+    setIsLoading(true);
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+    const res = await verifyEmail(apiUrl, token);
+    setIsLoading(false);
+    if (res.ok) {
+      setVerified(true);
+      setVerifyEmail(res.email ?? email);
+      setError("Email verified successfully. You can now log in.");
+      setMode("login");
+      setEmail(res.email ?? "");
+    } else {
+      setError(res.detail ?? "Invalid or expired verification token.");
+    }
   };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm"
       role="dialog"
-      aria-modal="true"
+      aria-modal={true}
       onClick={onClose}
     >
       <div
@@ -75,11 +162,11 @@ export default function AuthModal({
             <button
               type="button"
               onClick={() => {
-                setIsLogin(true);
+                setMode("login");
                 setError(null);
               }}
               className={`text-sm font-semibold transition-colors ${
-                isLogin ? "text-accent underline underline-offset-4" : "text-ink-secondary hover:text-ink-primary"
+                mode === "login" ? "text-accent underline underline-offset-4" : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
               Log In
@@ -87,11 +174,11 @@ export default function AuthModal({
             <button
               type="button"
               onClick={() => {
-                setIsLogin(false);
+                setMode("signup");
                 setError(null);
               }}
               className={`text-sm font-semibold transition-colors ${
-                !isLogin ? "text-accent underline underline-offset-4" : "text-ink-secondary hover:text-ink-primary"
+                mode === "signup" ? "text-accent underline underline-offset-4" : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
               Sign Up
@@ -106,49 +193,82 @@ export default function AuthModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          <div>
-            <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
-              Email Address
-            </label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
-              className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
-            />
+        {mode === "verify" && (
+          <div className="mt-5 space-y-4">
+            <p className="text-sm text-ink-primary">
+              A verification link was sent to{" "}
+              <span className="font-medium">{verifyEmailValue || email}</span>.
+              Please open your inbox and click the link, then return here.
+            </p>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={handleResend}
+              className="w-full rounded-lg border border-subtle bg-elevated px-3 py-2 text-sm font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary disabled:opacity-50"
+            >
+              {isLoading ? "Sending…" : "Resend verification email"}
+            </button>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={handleCheckVerified}
+              className="w-full rounded-lg bg-accent px-3 py-2 text-sm font-medium text-canvas transition-colors hover:bg-accent-hover disabled:opacity-50"
+            >
+              {isLoading ? "Checking…" : "I verified my email — continue"}
+            </button>
+            {error && (
+              <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
+                {error}
+              </div>
+            )}
           </div>
+        )}
 
-          <div>
-            <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
-              Password
-            </label>
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
-            />
-          </div>
-
-          {error && (
-            <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
-              {error}
+        {mode !== "verify" && (
+          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+            <div>
+              <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
+              />
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={isLoading}
-            className="w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-canvas transition-colors hover:bg-accent-hover disabled:opacity-50"
-          >
-            {isLoading ? "Please wait..." : isLogin ? "Log In" : "Create Account"}
-          </button>
-        </form>
+            <div>
+              <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
+                Password
+              </label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
+              />
+            </div>
+
+            {error && (
+              <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-canvas transition-colors hover:bg-accent-hover disabled:opacity-50"
+            >
+              {isLoading ? "Please wait…" : mode === "login" ? "Log In" : "Create Account"}
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

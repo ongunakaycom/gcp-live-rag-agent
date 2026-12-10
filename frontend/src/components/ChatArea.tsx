@@ -14,7 +14,6 @@ interface ChatAreaProps {
   quotaBlocked: boolean;
   onSend: (message: string) => void;
   onDismissQuotaBanner: () => void;
-  onOpenByok: () => void;
   onOpenAuth: (mode: "login" | "signup") => void;
 }
 
@@ -25,7 +24,6 @@ export default function ChatArea({
   quotaBlocked,
   onSend,
   onDismissQuotaBanner,
-  onOpenByok,
   onOpenAuth,
 }: ChatAreaProps) {
   const [input, setInput] = useState("");
@@ -150,26 +148,16 @@ export default function ChatArea({
                 Free daily limit reached
               </h3>
               <p className="mt-1 break-words text-xs leading-relaxed text-ink-secondary">
-                You have used all 3 free queries for today. Enter your own
-                Gemini API key to continue without limits — it takes under a
-                minute and is free from Google AI Studio.
+                You have used all 3 free queries for today. The limit resets at
+                UTC midnight.
               </p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={onOpenByok}
-                  className="rounded-md bg-danger px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-danger/80"
-                >
-                  Enter your own Gemini API Key (BYOK)
-                </button>
-                <button
-                  type="button"
-                  onClick={onDismissQuotaBanner}
-                  className="rounded-md border border-danger/40 px-3 py-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger/20"
-                >
-                  I&apos;ve added my key
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={onDismissQuotaBanner}
+                className="mt-3 rounded-md border border-danger/40 px-3 py-1.5 text-xs font-medium text-danger transition-colors hover:bg-danger/20"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 

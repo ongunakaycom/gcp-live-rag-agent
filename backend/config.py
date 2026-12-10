@@ -15,9 +15,21 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-# Load backend/.env (or ../.env) for local development. Existing process
-# environment variables always win, so production secrets are never overridden.
-load_dotenv()
+# --- Email verification & SMTP ---
+DEFAULT_ADMIN_NOTIFY_EMAIL = "info@ongunakay.com"
+DEFAULT_SMTP_HOST = "smtp.gmail.com"
+DEFAULT_SMTP_PORT = 587
+DEFAULT_SMTP_FROM = "info@ongunakay.com"
+DEFAULT_VERIFICATION_TOKEN_TTL_SECONDS = 15 * 60  # 15 minutes
+DEFAULT_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60  # 1 minute
+
+# --- Groq LLM ---
+DEFAULT_GROQ_API_BASE = "https://api.groq.com/openai/v1"
+DEFAULT_GROQ_ALLOWED_MODELS = (
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+)
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 class ConfigError(RuntimeError):
@@ -91,15 +103,25 @@ class Settings:
     quota_fail_mode: str  # "closed" (secure) or "open" (demo availability)
     quota_hash_pepper: str
 
-    # --- BYOK key vault ----------------------------------------------------
-    byok_master_key: str
-    byok_master_key_previous: str
-    byok_key_ttl_days: int
-
     # --- Auth (registered-user gate) --------------------------------------
     jwt_secret_key: str
     jwt_algorithm: str
     access_token_expire_minutes: int
+
+    # --- Email verification & SMTP -----------------------------------------
+    smtp_host: str
+    smtp_port: int
+    smtp_user: str
+    smtp_app_password: str
+    smtp_from: str
+    admin_notify_email: str
+    verification_token_ttl_seconds: int
+    verification_resend_cooldown_seconds: int
+
+    # --- Groq LLM ----------------------------------------------------------
+    groq_api_key: str
+    groq_api_base: str
+    groq_model: str
 
     # --- HTTP / security ---------------------------------------------------
     allowed_origins: list[str]
@@ -144,9 +166,6 @@ class Settings:
             quota_global_daily_limit=_int("DAILY_GLOBAL_LIMIT", 150, minimum=0, maximum=100000),
             quota_fail_mode=fail_mode,
             quota_hash_pepper=pepper,
-            byok_master_key=_raw("BYOK_MASTER_KEY"),
-            byok_master_key_previous=_raw("BYOK_MASTER_KEY_PREVIOUS"),
-            byok_key_ttl_days=_int("BYOK_KEY_TTL_DAYS", 30, minimum=1, maximum=365),
             allowed_origins=_default_allowed_origins(),
             trust_proxy_headers=_default_trust_proxy(),
             trusted_proxy_hops=_int("TRUSTED_PROXY_HOPS", 1, minimum=0, maximum=10),
@@ -161,6 +180,17 @@ class Settings:
             jwt_secret_key=_raw("JWT_SECRET_KEY"),
             jwt_algorithm=_raw("JWT_ALGORITHM", "HS256"),
             access_token_expire_minutes=_int("ACCESS_TOKEN_EXPIRE_MINUTES", 60 * 24 * 7, minimum=1, maximum=60 * 24 * 30),
+            smtp_host=_raw("SMTP_HOST", DEFAULT_SMTP_HOST),
+            smtp_port=_int("SMTP_PORT", DEFAULT_SMTP_PORT, minimum=1, maximum=65535),
+            smtp_user=_raw("SMTP_USER") or _raw("SMTP_USERNAME"),
+            smtp_app_password=_raw("SMTP_APP_PASSWORD") or _raw("SMTP_PASSWORD"),
+            smtp_from=_raw("SMTP_FROM", DEFAULT_SMTP_FROM),
+            admin_notify_email=_raw("ADMIN_NOTIFY_EMAIL", DEFAULT_ADMIN_NOTIFY_EMAIL),
+            verification_token_ttl_seconds=_int("VERIFICATION_TOKEN_TTL_SECONDS", DEFAULT_VERIFICATION_TOKEN_TTL_SECONDS, minimum=60, maximum=86400),
+            verification_resend_cooldown_seconds=_int("VERIFICATION_RESEND_COOLDOWN_SECONDS", DEFAULT_VERIFICATION_RESEND_COOLDOWN_SECONDS, minimum=10, maximum=3600),
+            groq_api_key=_raw("GROQ_API_KEY"),
+            groq_api_base=_raw("GROQ_API_BASE", DEFAULT_GROQ_API_BASE),
+            groq_model=_raw("GROQ_MODEL", DEFAULT_GROQ_MODEL),
         )
 
 

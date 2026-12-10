@@ -1,31 +1,26 @@
 "use client";
 
 interface HeaderProps {
-  isByok: boolean;
   remaining: number | null;
   dailyLimit: number;
   serverReady: boolean;
   userEmail: string | null;
-  onOpenByok: () => void;
   onOpenAuth: (mode: "login" | "signup") => void;
   onLogout: () => void;
 }
 
 export default function Header({
-  isByok,
   remaining,
   dailyLimit,
   serverReady,
   userEmail,
-  onOpenByok,
   onOpenAuth,
   onLogout,
 }: HeaderProps) {
   const remainingValue = remaining ?? dailyLimit;
 
-  const quotaClasses = isByok
-    ? "border-ai/40 bg-ai/10 text-ai"
-    : remainingValue === 0
+  const quotaClasses =
+    remainingValue === 0
       ? "border-danger/40 bg-danger/10 text-danger"
       : remainingValue === 1
         ? "border-warning/40 bg-warning/10 text-warning"
@@ -52,19 +47,8 @@ export default function Header({
         <span
           className={`rounded-md border px-2 py-1 text-[11px] font-medium ${quotaClasses}`}
         >
-          {isByok
-            ? "BYOK Unlimited"
-            : `${remainingValue}/${dailyLimit} Free Queries`}
+          {`${remainingValue}/${dailyLimit} Free Queries`}
         </span>
-        {userEmail && (
-          <button
-            type="button"
-            onClick={onOpenByok}
-            className="rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:text-ink-primary"
-          >
-            API Key (BYOK)
-          </button>
-        )}
 
         {userEmail ? (
           <div className="flex items-center gap-2 rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px]">

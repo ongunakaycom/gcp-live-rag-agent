@@ -3,8 +3,8 @@
 [![Live Demo](https://img.shields.io/badge/🚀_Live_Demo-frontend--cyan--two--33-38BDF8?logo=vercel&logoColor=white)](https://frontend-cyan-two-33.vercel.app)
 [![Sync GCP Documentation](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml/badge.svg)](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Google ADK](https://img.shields.io/badge/Google%20ADK-Agent%20Framework-4285F4?logo=google&logoColor=white)](https://google.github.io/adk-docs/)
-[![Gemini](https://img.shields.io/badge/Gemini-Flash%20Latest-8E75B2?logo=google&logoColor=white)](https://deepmind.google/technologies/gemini/)
+[![Groq](https://img.shields.io/badge/LLM-Groq-4285F4?logo=groq&logoColor=white)](https://groq.com/)
+[![Gemini Embeddings](https://img.shields.io/badge/Embeddings-gemini--embedding--001-8E75B2?logo=google&logoColor=white)](https://deepmind.google/technologies/gemini/)
 [![Firestore](https://img.shields.io/badge/Firestore-Vector%20Search-FFA000?logo=firebase&logoColor=white)](https://firebase.google.com/docs/firestore)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js](https://img.shields.io/badge/Next.js-14%20App%20Router-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
@@ -19,22 +19,32 @@ Ask any GCP/GKE/Cloud Run/Kubernetes question and get concise, actionable answer
 grounded in the **official cloud.google.com documentation**, complete with source
 links and copy-ready `gcloud` / `kubectl` / YAML snippets.
 
-Built with **Google ADK (Agent Development Kit)**, **Gemini**, **Firebase Firestore
-Vector Search**, **FastAPI** and **Next.js + Tailwind CSS**. Ships with a
-**Freemium + BYOK (Bring Your Own Key)** model so the demo stays free for visitors
-without exposing an unbounded bill.
+Built with **Groq** (chat/completion), **Firebase Firestore Vector Search**,
+**FastAPI** and **Next.js + Tailwind CSS**. Google **Gemini** (`gemini-embedding-001`)
+is used only for the isolated RAG query-embedding path — never for chat.
+
+Ships with **mandatory email verification** (no authenticated access until the
+address is verified), **transactional email via Google Workspace SMTP**, and a
+**free tier** (3 queries/day per browser id, IP-shielded, 150/day global).
 
 ## Features
 
 - **Live RAG** — every answer is grounded in a nightly-refreshed corpus of the
   official Google Cloud documentation via Firestore Vector Search (`COSINE`, top-4).
-- **Google ADK agent** — a single-purpose, read-only `LlmAgent` that must call the
-  documentation search tool before answering.
-- **Freemium + BYOK** — guests get 3 free queries/day (IP-based, 150/day global);
-  users who paste their own Gemini API key get unlimited usage with Flash/Pro
-  model choice.
-- **Privacy-first BYOK** — the user's key lives only in browser `sessionStorage`
-  and is sent per-request as a header; it is never stored server-side.
+- **Groq-powered assistant** — chat/completion runs on Groq (`llama-3.3-70b-versatile`
+  free tier, server-managed `GROQ_API_KEY`). No end-user API keys, no BYOK.
+- **Mandatory email verification** — accounts are created unverified; `/chat`
+  returns `403 EMAIL_NOT_VERIFIED` until the address is confirmed via a
+  single-use, time-limited token (stored hashed, never plaintext). Resend is
+  rate-limited (60 s cooldown).
+- **Transactional email** — verification emails and admin new-account notifications
+  are sent via Google Workspace SMTP (`smtp.gmail.com:587` STARTTLS). Secrets
+  are never logged or emailed; email failures never crash signup.
+- **Admin new-account notifications** — non-sensitive metadata (email, user id,
+  UTC creation timestamp, verification status) is sent to `ADMIN_NOTIFY_EMAIL`
+  (`info@ongunakay.com` by default) on every signup.
+- **Free tier quotas** — 3 queries/day per browser id, IP-shielded, 150/day
+  global, enforced server-side with quota refund on agent failure.
 - **Self-updating knowledge base** — a GitHub Action re-crawls, re-embeds and
   upserts changed documentation pages into Firestore every Sunday night.
 - **Developer-grade UI** — dark, Linear/Vercel-style chat with Markdown, syntax
@@ -44,15 +54,19 @@ without exposing an unbounded bill.
 
 ```mermaid
 flowchart LR
-    U[Browser<br/>Next.js + Tailwind] -->|POST /chat<br/>x-gemini-api-key header| API[FastAPI Backend<br/>Render]
+    U[Browser<br/>Next.js + Tailwind] -->|POST /chat<br/>Authorization: Bearer| API[FastAPI Backend<br/>Render]
     U -->|GET /health<br/>wake-up ping| API
-    API -->|quota check| RL[Rate Limiter<br/>3/IP day, 150 global day]
-    API -->|ADK Runner| A[Google ADK Agent<br/>gemini-flash-latest]
-    A -->|search_gcp_documentation| RAG[rag_tool.py]
-    RAG -->|embed query| GEM[Gemini API<br/>gemini-embedding-001]
-    RAG -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
+    U -->|POST /auth/*<br/>signup, login, verify| API
+    API -->|verify token| DB[(MongoDB<br/>users + quotas + tokens)]
+    API -->|quota check| QL[Quota Service<br/>3/user day, 15/IP day, 150 global day]
+    API -->|chat completion| GQ[Groq API<br/>llama-3.3-70b-versatile]
+    GQ -->|system instruction + message| API
+    API -->|embed query| GEM[Gemini API<br/>gemini-embedding-001]
+    GEM -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
     GHA[GitHub Actions<br/>sync_docs.yml weekly] -->|crawl + chunk + embed + upsert| FS
-    A -->|grounded Markdown<br/>+ Sources| API
+    GHA[GitHub Actions<br/>ci.yml on push] -->|pytest backend| T[Test results]
+    API -->|grounded Markdown<br/>+ Sources| U
+    SMTP[Google Workspace SMTP<br/>smtp.gmail.com:587] -->|verify + admin notify| API
 ```
 
 ### Data pipeline
@@ -95,21 +109,25 @@ Index creation can take a few minutes; monitor it with
 > Create a **Google Cloud Vector index** on `embedding` (dimension `768`,
 > cosine distance) before running the ingestion pipeline.
 
-## Security model (Freemium + BYOK)
+## Security model
 
-```
-No key in header  →  Free Tier mode
-    IP-based daily limit: 3 queries (global cap: 150/day)
-    Server demo key + gemini-flash-lite-latest
-    429 USER_QUOTA_EXCEEDED / GLOBAL_QUOTA_EXCEEDED when exhausted
+No BYOK (bring-your-own-key) system remains. Chat inference is served by the
+backend's Groq key only; end users never supply an LLM API key.
 
-Key in x-gemini-api-key header  →  BYOK mode
-    No quota, user's key, user's model (gemini-flash-latest / gemini-pro-latest)
-    Key stays in browser sessionStorage, never persisted server-side
-```
+| Flow                                  | Behavior                                                  |
+| ------------------------------------- | --------------------------------------------------------- |
+| Sign up                               | Account created **unverified**; verification email sent   |
+| Login (unverified)                    | `403 EMAIL_NOT_VERIFIED`                                  |
+| Verify email (single-use token)       | Token consumed; account marked verified                   |
+| Resend verification                   | Rate-limited (60 s cooldown); does not reveal existence   |
+| Chat (verified, free tier)            | `GROQ_API_KEY` server key; 3 queries/day per browser id   |
+| Chat (unverified / unauthenticated)   | `403 EMAIL_NOT_VERIFIED` / `401 Authentication required`  |
+| Admin notification                    | Non-sensitive metadata to `ADMIN_NOTIFY_EMAIL` on signup  |
 
-The agent itself is **strictly read-only**: its only tool is a Firestore Vector
-Search query. It cannot execute shell commands, browse, or mutate any system.
+Secrets (`GROQ_API_KEY`, `GEMINI_API_KEY`, `SMTP_APP_PASSWORD`, `JWT_SECRET_KEY`,
+`QUOTA_HASH_PEPPER`, `FIREBASE_CREDENTIALS_JSON`) are never committed and never
+logged or emailed. Raw IPs and browser ids are never persisted — only salted
+hashes.
 
 ## Local setup
 
@@ -119,11 +137,16 @@ Search query. It cannot execute shell commands, browse, or mutate any system.
 cd backend
 python -m venv .venv && source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp ../.env.example .env  # fill in SERVER_DEMO_API_KEY and Firebase credentials
+cp ../.env.example .env  # fill in GROQ_API_KEY, SMTP credentials, Firebase credentials
 uvicorn main:app --reload --port 8000
 ```
 
 Health check: `curl http://localhost:8000/health`
+
+Email verification and admin notifications require `SMTP_HOST`, `SMTP_PORT`,
+`SMTP_USER`, `SMTP_APP_PASSWORD`, `SMTP_FROM` and `ADMIN_NOTIFY_EMAIL`. For local
+development without a working SMTP, signup still completes — email dispatch
+failures are logged and never crash the request.
 
 ### Frontend
 
@@ -134,7 +157,8 @@ cp ../.env.example .env.local  # set NEXT_PUBLIC_API_URL=http://localhost:8000
 npm run dev
 ```
 
-Open http://localhost:3000.
+Open http://localhost:3000. Sign up, then click the verification link in your
+inbox (or use the "Resend verification email" action) before chatting.
 
 ### Docker (backend)
 
@@ -156,8 +180,10 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 
 1. Create a new **Web Service** from this repository.
 2. Root directory `backend`, runtime **Docker** (uses `backend/Dockerfile`).
-3. Environment variables: `SERVER_DEMO_API_KEY`, `FIREBASE_CREDENTIALS_JSON`,
-   `ALLOWED_ORIGINS=https://frontend-cyan-two-33.vercel.app`.
+3. Environment variables (set in the Render dashboard — see `render.yaml`):
+   `GROQ_API_KEY`, `GEMINI_API_KEY`, `FIREBASE_CREDENTIALS_JSON`,
+   `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`, `SMTP_USER`, `SMTP_APP_PASSWORD`,
+   `SMTP_FROM`, `ADMIN_NOTIFY_EMAIL`, `ALLOWED_ORIGINS`.
 4. Deploy. The free tier sleeps after inactivity — the frontend pings
    `/health` on load to wake it and shows a "Waking up server..." indicator.
 
@@ -168,24 +194,37 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 3. Environment variable: `NEXT_PUBLIC_API_URL=https://gcp-live-rag-backend.onrender.com`.
 4. Deploy.
 
-### Nightly sync → GitHub Actions
+### CI / GitHub Actions
 
-Add repository secrets `FIREBASE_CREDENTIALS_JSON` and `SERVER_DEMO_API_KEY`.
-The [`sync_docs.yml`](.github/workflows/sync_docs.yml) workflow runs every
-Sunday at 02:00 UTC (and on demand) to refresh the Firestore knowledge base.
+The [`ci.yml`](.github/workflows/ci.yml) workflow runs `pytest` against the
+backend on every commit and push (starts MongoDB via `docker-compose`, lints,
+then runs the test suite).
+
+Add repository secret `FIREBASE_CREDENTIALS_JSON` for the
+[`sync_docs.yml`](.github/workflows/sync_docs.yml) knowledge-base refresh
+(runs every Sunday at 02:00 UTC, and on demand).
 
 ## API reference
 
-| Method | Path      | Description                                              |
-| ------ | --------- | -------------------------------------------------------- |
-| `GET`  | `/health` | Readiness probe: `{"status": "ok", "message": "..."}`    |
-| `POST` | `/chat`   | Chat completion. Body: `{"message", "model?"}`. Header `x-gemini-api-key` optional (BYOK). Returns `{reply, mode, model, remaining_free_queries}`. |
+| Method | Path                        | Description                                                       |
+| ------ | --------------------------- | ----------------------------------------------------------------- |
+| `GET`  | `/health`                   | Readiness probe: MongoDB + quota status                           |
+| `GET`  | `/quota`                    | Remaining free daily quota for `x-client-id`                      |
+| `POST` | `/auth/signup`              | Register (unverified); sends verification email                   |
+| `POST` | `/auth/login`               | `403 EMAIL_NOT_VERIFIED` if not verified                          |
+| `GET`  | `/auth/verify?token=...`    | Single-use, time-limited email verification                       |
+| `POST` | `/auth/resend-verification` | Resend verification email (rate limited)                          |
+| `GET`  | `/auth/me`                  | Current user (`email_verified` flag)                              |
+| `GET`  | `/activity`                 | Current user's activity log (authenticated)                       |
+| `POST` | `/chat`                     | Groq completion (verified users only); `{reply, mode, model, ...}`|
 
 ## Tech stack
 
-- **Agent**: [Google ADK](https://google.github.io/adk-docs/) (`LlmAgent` + `Runner`)
-- **LLM**: Gemini 2.5 family (Flash Lite / Flash / Pro)
+- **LLM (chat)**: [Groq](https://groq.com/) chat completions (`GROQ_API_KEY`)
+- **Embeddings (RAG only)**: [Gemini](https://deepmind.google/technologies/gemini/) `gemini-embedding-001` (`GEMINI_API_KEY`)
 - **Retrieval**: Firebase Firestore Vector Search (`find_nearest`, COSINE)
+- **Database**: MongoDB (users, quotas, verification tokens, activity)
+- **Email**: Google Workspace SMTP (`smtp.gmail.com:587` STARTTLS)
 - **Backend**: FastAPI + Uvicorn (Python 3.11)
 - **Frontend**: Next.js (App Router) + Tailwind CSS + react-markdown
 - **Ingestion**: sitemap crawler + gemini-embedding-001

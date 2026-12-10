@@ -8,10 +8,18 @@ export interface ChatMessage {
 
 export type ServerStatus = "waking" | "ready" | "offline";
 
+// ---------------------------------------------------------------------------
+// Models
+// ---------------------------------------------------------------------------
+// LLM inference is now powered by Groq. The free tier always uses the server
+// Groq key; the model list reflects the Groq models the frontend may request
+// (the backend selects the free-tier model regardless).
 export const MODELS = [
-  { id: "gemini-flash-latest", label: "Gemini Flash (Latest)" },
-  { id: "gemini-pro-latest", label: "Gemini Pro (Latest)" },
+  { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile" },
+  { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant" },
 ] as const;
+
+export const DEFAULT_MODEL = MODELS[0].id;
 
 export const QUICK_PROMPTS = [
   "How do I deploy a containerized app to Cloud Run with a custom domain?",
@@ -111,20 +119,15 @@ export interface ChatApiResult {
   reply?: string;
   detail?: string;
   remaining?: number | null;
-  mode?: "free" | "byok";
+  mode?: "free";
   model?: string;
-  keySource?: "header" | "stored" | null;
 }
 
 export interface ChatOptions {
   clientId: string;
-  /** Ephemeral key typed by the user; takes precedence over a stored key. */
-  apiKey?: string;
-  model: string;
-  /** Ask the backend to decrypt and use the key saved in its encrypted vault. */
-  useStoredKey?: boolean;
-  /** JWT access token from auth (login/signup). */
+  /** JWT access token from auth (login/signup). Required for chat. */
   token?: string;
+  model?: string;
 }
 
 function errorDetail(body: unknown, fallback: string): string {
@@ -146,15 +149,13 @@ export async function sendChat(
 ): Promise<ChatApiResult> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (options.clientId) headers["x-client-id"] = options.clientId;
-  if (options.apiKey) headers["x-gemini-api-key"] = options.apiKey;
-  else if (options.useStoredKey) headers["x-use-stored-key"] = "1";
   if (options.token) headers["Authorization"] = `Bearer ${options.token}`;
 
   try {
     const response = await fetch(`${apiUrl}/chat`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ message, model: options.model }),
+      body: JSON.stringify({ message }),
     });
     const body = await response.json().catch(() => ({}));
 
@@ -172,9 +173,8 @@ export async function sendChat(
       ok: true,
       reply: body?.reply ?? "",
       remaining: body?.remaining_free_queries ?? null,
-      mode: body?.mode === "byok" ? "byok" : "free",
+      mode: "free",
       model: typeof body?.model === "string" ? body.model : options.model,
-      keySource: body?.key_source ?? null,
     };
   } catch {
     return {
@@ -186,96 +186,12 @@ export async function sendChat(
 }
 
 // ---------------------------------------------------------------------------
-// Encrypted BYOK key vault
+// Auth (email verification is mandatory before any authenticated access)
 // ---------------------------------------------------------------------------
-export interface StoredKeyStatus {
-  stored: boolean;
-  storageEnabled: boolean;
-  hint: string | null;
-  model: string | null;
-  updatedAt: string | null;
-  lastUsedAt: string | null;
-}
-
-export interface KeySaveResult {
-  ok: boolean;
-  status?: number;
-  detail?: string;
-  hint?: string | null;
-  model?: string | null;
-}
-
-export async function fetchKeyStatus(
-  apiUrl: string,
-  clientId: string
-): Promise<StoredKeyStatus | null> {
-  if (!clientId) return null;
-  try {
-    const response = await fetch(`${apiUrl}/byok/key`, {
-      cache: "no-store",
-      headers: { "x-client-id": clientId },
-    });
-    if (!response.ok) return null;
-    const body = await response.json().catch(() => ({}));
-    return {
-      stored: Boolean(body?.stored),
-      storageEnabled: Boolean(body?.storage_enabled),
-      hint: typeof body?.hint === "string" ? body.hint : null,
-      model: typeof body?.model === "string" ? body.model : null,
-      updatedAt: typeof body?.updated_at === "string" ? body.updated_at : null,
-      lastUsedAt:
-        typeof body?.last_used_at === "string" ? body.last_used_at : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export async function saveKey(
-  apiUrl: string,
-  clientId: string,
-  apiKey: string,
-  model: string
-): Promise<KeySaveResult> {
-  if (!clientId) {
-    return { ok: false, detail: "The browser identity is not ready yet. Please retry." };
-  }
-  try {
-    const response = await fetch(`${apiUrl}/byok/key`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        "x-client-id": clientId,
-      },
-      body: JSON.stringify({ api_key: apiKey, model }),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      return {
-        ok: false,
-        status: response.status,
-        detail: errorDetail(
-          body,
-          "The key could not be saved. Please try again."
-        ),
-      };
-    }
-    return {
-      ok: true,
-      hint: typeof body?.hint === "string" ? body.hint : null,
-      model: typeof body?.model === "string" ? body.model : null,
-    };
-  } catch {
-    return {
-      ok: false,
-      detail: "Could not reach the server to save the key. Please try again.",
-    };
-  }
-}
-
 export interface User {
   user_id: string;
   email: string;
+  email_verified: boolean;
 }
 
 export interface AuthResult {
@@ -283,6 +199,7 @@ export interface AuthResult {
   status?: number;
   access_token?: string;
   detail?: string;
+  email_verified?: boolean;
 }
 
 export async function signup(
@@ -330,6 +247,7 @@ export async function login(
         ok: false,
         status: response.status,
         detail: errorDetail(body, "Login failed."),
+        email_verified: Boolean(body?.email_verified),
       };
     }
     return {
@@ -341,18 +259,71 @@ export async function login(
   }
 }
 
-export async function deleteStoredKey(
-  apiUrl: string,
-  clientId: string
-): Promise<boolean> {
-  if (!clientId) return false;
+export async function fetchMe(apiUrl: string, token: string): Promise<User | null> {
   try {
-    const response = await fetch(`${apiUrl}/byok/key`, {
-      method: "DELETE",
-      headers: { "x-client-id": clientId },
+    const response = await fetch(`${apiUrl}/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
     });
-    return response.ok;
+    if (!response.ok) return null;
+    return (await response.json()) as User;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  status?: number;
+  detail?: string;
+  email?: string;
+}
+
+export async function verifyEmail(
+  apiUrl: string,
+  token: string
+): Promise<VerifyResult> {
+  try {
+    const response = await fetch(`${apiUrl}/auth/verify?token=${encodeURIComponent(token)}`);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        detail: errorDetail(body, "Verification failed."),
+      };
+    }
+    return { ok: true, email: typeof body?.email === "string" ? body.email : undefined };
+  } catch {
+    return { ok: false, detail: "Could not reach server to verify email." };
+  }
+}
+
+export interface ResendResult {
+  ok: boolean;
+  status?: number;
+  detail?: string;
+}
+
+export async function resendVerification(
+  apiUrl: string,
+  email: string
+): Promise<ResendResult> {
+  try {
+    const response = await fetch(`${apiUrl}/auth/resend-verification`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        detail: errorDetail(body, "Could not resend verification email."),
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, detail: "Could not reach server to resend verification." };
   }
 }

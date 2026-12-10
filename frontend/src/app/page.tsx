@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import AuthModal from "@/components/AuthModal";
-import ByokModal from "@/components/ByokModal";
 import ChatArea from "@/components/ChatArea";
 import Header from "@/components/Header";
 import Sidebar from "@/components/Sidebar";
@@ -10,6 +9,7 @@ import {
   ChatMessage,
   ServerStatus,
   getOrCreateClientId,
+  fetchQuota,
   pingHealth,
   sendChat,
   User,
@@ -22,11 +22,8 @@ export default function Home() {
   const [serverStatus, setServerStatus] = useState<ServerStatus>("waking");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [apiKey, setApiKey] = useState("");
-  const [model, setModel] = useState<string>("gemini-flash-latest");
   const [remaining, setRemaining] = useState<number | null>(null);
   const [quotaBlocked, setQuotaBlocked] = useState(false);
-  const [byokModalOpen, setByokModalOpen] = useState(false);
 
   // Auth state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -66,13 +63,15 @@ export default function Home() {
     }
   }, [user, token]);
 
-  // Restore the BYOK key from sessionStorage (never persisted server-side).
+  // Refresh remaining free quota when the client id is ready.
   useEffect(() => {
-    const savedKey = sessionStorage.getItem("gemini_api_key") ?? "";
-    const savedModel = sessionStorage.getItem("gemini_model");
-    if (savedKey) setApiKey(savedKey);
-    if (savedModel) setModel(savedModel);
-  }, []);
+    if (!clientId) return;
+    fetchQuota(apiUrl, clientId).then((snapshot) => {
+      if (snapshot?.remaining !== null && snapshot?.remaining !== undefined) {
+        setRemaining(snapshot.remaining);
+      }
+    });
+  }, [apiUrl, clientId]);
 
   // Wake the Render free-tier server and keep the status indicator fresh.
   useEffect(() => {
@@ -91,22 +90,10 @@ export default function Home() {
     };
   }, [apiUrl]);
 
-  const handleApiKeyChange = (key: string) => {
-    setApiKey(key);
-    sessionStorage.setItem("gemini_api_key", key);
-    if (key) setQuotaBlocked(false);
-  };
-
-  const handleModelChange = (next: string) => {
-    setModel(next);
-    sessionStorage.setItem("gemini_model", next);
-  };
-
   const handleAuthSuccess = (userData: User, newToken: string) => {
     setUser(userData);
     setToken(newToken);
     setAuthModalOpen(false);
-    // Pass stored token into sessionStorage so the chat call can read it.
     sessionStorage.setItem("gcp_rag_token", newToken);
   };
 
@@ -136,8 +123,6 @@ export default function Home() {
 
       const result = await sendChat(apiUrl, message, {
         clientId,
-        apiKey,
-        model,
         token: token ?? undefined,
       });
 
@@ -154,6 +139,10 @@ export default function Home() {
         if (result.remaining !== null && result.remaining !== undefined) {
           setRemaining(result.remaining);
         }
+      } else if (result.status === 403) {
+        // Unverified: force the user to complete email verification.
+        setAuthMode("login");
+        setAuthModalOpen(true);
       } else if (result.status === 401) {
         handleLogout();
         setMessages((previous) => [
@@ -180,10 +169,9 @@ export default function Home() {
 
       setIsLoading(false);
     },
-    [apiKey, apiUrl, clientId, token, user, isLoading, model, handleLogout]
+    [apiUrl, clientId, token, user, isLoading, handleLogout]
   );
 
-  const isByok = apiKey.trim().length > 0;
   const isAuthenticated = Boolean(user && token);
   const openAuthModal = (mode: "login" | "signup") => {
     setAuthMode(mode);
@@ -193,12 +181,10 @@ export default function Home() {
   return (
     <main className="flex h-screen flex-col overflow-hidden bg-canvas">
       <Header
-        isByok={isByok}
         remaining={remaining}
         dailyLimit={DAILY_LIMIT}
         serverReady={serverStatus === "ready"}
         userEmail={user?.email ?? null}
-        onOpenByok={() => setByokModalOpen(true)}
         onOpenAuth={openAuthModal}
         onLogout={handleLogout}
       />
@@ -206,14 +192,9 @@ export default function Home() {
         <div className="hidden w-80 shrink-0 lg:block">
           <Sidebar
             isAuthenticated={isAuthenticated}
-            isByok={isByok}
             remaining={remaining}
             dailyLimit={DAILY_LIMIT}
-            apiKey={apiKey}
-            model={model}
             serverReady={serverStatus === "ready"}
-            onApiKeyChange={handleApiKeyChange}
-            onModelChange={handleModelChange}
             onQuickPrompt={(prompt) => handleSend(prompt)}
           />
         </div>
@@ -222,22 +203,13 @@ export default function Home() {
             messages={messages}
             isLoading={isLoading}
             isAuthenticated={isAuthenticated}
-            quotaBlocked={quotaBlocked && !isByok}
+            quotaBlocked={quotaBlocked}
             onSend={handleSend}
             onDismissQuotaBanner={() => setQuotaBlocked(false)}
-            onOpenByok={() => setByokModalOpen(true)}
             onOpenAuth={openAuthModal}
           />
         </div>
       </div>
-      {isAuthenticated && (
-        <ByokModal
-          open={byokModalOpen}
-          apiKey={apiKey}
-          onSave={handleApiKeyChange}
-          onClose={() => setByokModalOpen(false)}
-        />
-      )}
       <AuthModal
         open={authModalOpen}
         initialMode={authMode}

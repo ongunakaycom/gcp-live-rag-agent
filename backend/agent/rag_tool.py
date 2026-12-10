@@ -1,7 +1,7 @@
 """Firestore Vector Search retrieval over the crawled Google Cloud documentation.
 
 Schema (kept 100% compatible with the existing Firestore knowledge base that is
-populated by ``backend/ingestion/update_docs.py``):
+population by ``backend/ingestion/update_docs.py``):
 
     Collection:      gcloud_docs
     Document fields:
@@ -9,13 +9,12 @@ populated by ``backend/ingestion/update_docs.py``):
         url              - source documentation URL
         title            - page title
         embedding        - vector field (768 dims, DistanceMeasure.COSINE)
-        embedding_model  - model used to build the embedding (text-embedding-004)
+        embedding_model  - model used to build the embedding (gemini-embedding-001)
         chunk_index      - position of the chunk inside its page
         content_sha256   - hash of the chunk content (change detection)
         updated_at       - ISO-8601 timestamp of the last write
 
-Embeddings use ``gemini-embedding-001`` truncated to 768 dimensions to match
-the Firestore vector index.
+Embeddings use ``gemini-embedding-001`` truncated to 768 dimensions with ``GEMINI_API_KEY`` (isolated from chat inference which uses Groq).
 
 Only read-only access is performed here: the agent can search, never write.
 """
@@ -66,13 +65,6 @@ _DB: Optional[Any] = None
 # ---------------------------------------------------------------------------
 
 def _credentials() -> credentials.Credentials:
-    """Build Firebase credentials from the environment or a local key file.
-
-    Priority:
-        1. FIREBASE_CREDENTIALS_JSON   - full service-account JSON as a string
-        2. FIREBASE_CREDENTIALS_PATH   - path to a service-account JSON file
-        3. ./serviceAccountKey.json    - local development default
-    """
     raw = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
     if raw:
         return credentials.Certificate(json.loads(raw))
@@ -100,12 +92,16 @@ def _firestore_client() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Query embedding
+# Query embedding (Isolated Gemini embedding step)
 # ---------------------------------------------------------------------------
 
-def embed_query(query: str, api_key: str) -> list[float]:
-    """Embed the query with the same model and dimensionality as ingestion."""
-    client = genai.Client(api_key=api_key)
+def embed_query(query: str, embedding_api_key: Optional[str] = None) -> list[float]:
+    """Embed the query with gemini-embedding-001 using GEMINI_API_KEY."""
+    key = (embedding_api_key or os.getenv("GEMINI_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError("No embedding API key configured (set GEMINI_API_KEY).")
+
+    client = genai.Client(api_key=key)
     response = client.models.embed_content(
         model=EMBEDDING_MODEL,
         contents=query,
@@ -138,11 +134,10 @@ def _doc_to_hit(snapshot: Any) -> dict[str, Any]:
 
 
 def get_firestore_client() -> Any:
-    """Shared Firestore client (also used by the persistent rate limiter)."""
     return _firestore_client()
 
 
-def search_firestore(query: str, api_key: str, top_k: int = TOP_K) -> str:
+def search_firestore(query: str, embedding_api_key: Optional[str] = None, top_k: int = TOP_K) -> str:
     """Run a COSINE ``find_nearest`` query and render hits as Markdown."""
     query = (query or "").strip()[:MAX_QUERY_CHARS]
     if not query:
@@ -150,7 +145,7 @@ def search_firestore(query: str, api_key: str, top_k: int = TOP_K) -> str:
 
     db = _firestore_client()
     collection = db.collection(COLLECTION_NAME)
-    query_vector = embed_query(query, api_key)
+    query_vector = embed_query(query, embedding_api_key)
 
     vector_query = collection.find_nearest(
         vector_field=VECTOR_FIELD,
@@ -178,26 +173,11 @@ def search_firestore(query: str, api_key: str, top_k: int = TOP_K) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-def search_gcp_documentation(query: str, api_key: str) -> str:
-    """Search the official Google Cloud & Kubernetes documentation knowledge base.
-
-    This read-only tool runs a Firestore Vector Search (COSINE, limit=4) over
-    the crawled cloud.google.com corpus and returns the most relevant Markdown
-    passages together with their source URLs.
-
-    Args:
-        query: A focused search query, ideally containing the service name,
-            error code or CLI flag (e.g. "GKE workload identity 403 error").
-        api_key: The Gemini API key used to embed the query. In free-tier mode
-            this is the server demo key; in BYOK mode it is the user's key.
-
-    Returns:
-        Markdown text with the top matching documentation excerpts. Each block
-        includes the passage content and its source URL under "Source URL:".
-    """
+def search_gcp_documentation(query: str, embedding_api_key: Optional[str] = None) -> str:
+    """Search the official Google Cloud & Kubernetes documentation knowledge base."""
     try:
-        return search_firestore(query, api_key)
-    except Exception as error:  # noqa: BLE001 - surfaced verbatim to the agent
+        return search_firestore(query, embedding_api_key)
+    except Exception as error:  # noqa: BLE001
         logger.warning("RAG search failed: %s", error)
         return (
             "The documentation search failed. Treat this as a temporary "
@@ -205,17 +185,12 @@ def search_gcp_documentation(query: str, api_key: str) -> str:
         )
 
 
-def make_rag_tool(api_key: str):
-    """Bind a Gemini API key so the agent never handles credentials itself."""
+def make_rag_tool(embedding_api_key: Optional[str] = None):
+    """Bind an embedding API key so the RAG search tool can embed queries."""
 
     def search_docs(query: str) -> str:
-        """Search the official Google Cloud & Kubernetes documentation.
-
-        Call this tool FIRST, before answering. Pass one focused query that
-        contains the product name, error code or CLI flag. Returns the most
-        relevant documentation passages with their source URLs.
-        """
-        return search_gcp_documentation(query, api_key)
+        """Search the official Google Cloud & Kubernetes documentation."""
+        return search_gcp_documentation(query, embedding_api_key)
 
     search_docs.__name__ = "search_gcp_documentation"
     return search_docs

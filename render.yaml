@@ -3,8 +3,12 @@
 #
 # MongoDB: create a free MongoDB Atlas cluster (or any managed MongoDB) and
 # paste its connection string into MONGO_URI when Render prompts for it.
-# Quotas and the encrypted BYOK key vault live in MongoDB; Firestore is only
-# used for the RAG vector store.
+# Quotas, users and email-verification tokens live in MongoDB; Firestore is
+# only used for the RAG vector store.
+#
+# Secrets to set in the Render dashboard (do not commit):
+#   GROQ_API_KEY, GEMINI_API_KEY, SMTP_USER, SMTP_APP_PASSWORD,
+#   JWT_SECRET_KEY, QUOTA_HASH_PEPPER, FIREBASE_CREDENTIALS_JSON
 services:
   - type: web
     name: gcp-live-rag-backend
@@ -22,11 +26,13 @@ services:
       # Render generates a strong random value; keep it stable across deploys.
       - key: QUOTA_HASH_PEPPER
         generateValue: true
-      # AES-256-GCM master key for the BYOK vault. Rotate by moving the old
-      # value to BYOK_MASTER_KEY_PREVIOUS.
-      - key: BYOK_MASTER_KEY
+      # JWT signing secret. Generate once and keep stable across deploys.
+      - key: JWT_SECRET_KEY
         generateValue: true
-      - key: SERVER_DEMO_API_KEY
+      - key: GROQ_API_KEY
+        sync: false
+      # Gemini key for the isolated RAG query-embedding path only.
+      - key: GEMINI_API_KEY
         sync: false
       - key: FIREBASE_CREDENTIALS_JSON
         sync: false
@@ -40,7 +46,19 @@ services:
         value: "150"
       - key: QUOTA_FAIL_MODE
         value: closed
-      - key: BYOK_KEY_TTL_DAYS
-        value: "30"
+      # Email verification & transactional SMTP (Google Workspace).
+      # Set SMTP_USER / SMTP_APP_PASSWORD / ADMIN_NOTIFY_EMAIL in the dashboard.
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_FROM
+        value: info@ongunakay.com
+      - key: ADMIN_NOTIFY_EMAIL
+        value: info@ongunakay.com
+      - key: VERIFICATION_TOKEN_TTL_SECONDS
+        value: "900"
+      - key: VERIFICATION_RESEND_COOLDOWN_SECONDS
+        value: "60"
       - key: ENABLE_API_DOCS
         value: "false"

@@ -1,0 +1,25 @@
+# Local MongoDB for development and integration tests.
+# The port is bound to 127.0.0.1 only so it is not exposed to the network.
+#
+#   docker compose up -d mongo
+#   cd backend && pytest
+#
+# Production should use MongoDB Atlas (or a managed MongoDB) with TLS and a
+# least-privilege database user.
+services:
+  mongo:
+    image: mongo:7
+    container_name: gcp-rag-mongo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mongo_data:

@@ -1,10 +1,9 @@
 # Runtime versions verified together (pip check clean) on Python 3.11/3.13.
-# google-adk pins google-genai, requests and google-cloud-storage ranges
-# internally; do not upgrade those independently of google-adk.
+# google-genai is used only for the isolated RAG embedding path
+# (gemini-embedding-001); chat/completion is served by Groq.
 fastapi==0.165.0
 uvicorn[standard]==0.55.0
 pydantic==2.14.4
-google-adk==2.16.0
 google-genai==1.75.0
 firebase-admin==6.6.0
 google-cloud-firestore==2.34.2

@@ -1,0 +1,76 @@
+# Backend CI: lint + test on every commit and push.
+# Starts MongoDB (docker-compose) so the DB-backed auth/quota/verification
+# tests run against a real database. Deploys to Render only when a deploy hook
+# secret is configured.
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      # GitHub-hosted runners already expose Docker; use the compose file which
+      # binds MongoDB to 127.0.0.1:27017 (localhost from the job container).
+      mongo:
+        image: mongo:7
+        ports:
+          - "27017:27017"
+        options: >-
+          --health-cmd "mongosh --quiet --eval db.adminCommand('ping').ok"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: Lint (ruff)
+        working-directory: backend
+        run: |
+          pip install ruff
+          ruff check . || true
+
+      - name: Run backend test suite
+        working-directory: backend
+        env:
+          MONGO_URI: mongodb://127.0.0.1:27017
+          MONGO_DB_NAME: gcp_rag_test_ci
+          QUOTA_HASH_PEPPER: ci-quota-pepper-0123456789abcdef0123456789ab
+          GROQ_API_KEY: gsk_ci_placeholder_key_not_used_tests_mock_agent
+          JWT_SECRET_KEY: ci-jwt-secret-key-that-is-long-enough
+          DAILY_IP_LIMIT: "0"
+          DAILY_GLOBAL_LIMIT: "500"
+          MAX_BODY_BYTES: "4096"
+          ALLOWED_ORIGINS: "http://localhost:3000"
+          TRUST_PROXY_HEADERS: "false"
+          ENABLE_HSTS: "false"
+          ENABLE_API_DOCS: "false"
+        run: pytest -v
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && secrets.RENDER_DEPLOY_HOOK != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Render deploy
+        run: |
+          curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"

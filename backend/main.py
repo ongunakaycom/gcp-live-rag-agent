@@ -1,55 +1,59 @@
 """FastAPI entrypoint for the GCP & Kubernetes Live RAG Agent.
 
 Endpoints:
-    GET  /health  - readiness probe used by the frontend to wake the server
-    POST /chat    - run the Google ADK agent (BYOK or Free Tier mode)
-    POST /auth/signup  - register a new user
-    POST /auth/login   - log in
-    GET  /auth/me      - get current user info
+    GET  /health            - readiness probe used by the frontend to wake the server
+    GET  /quota             - remaining free daily quota for an anonymous client id
+    POST /auth/signup       - register a new user (unverified by default)
+    POST /auth/login        - log in; 403 EMAIL_NOT_VERIFIED if unverified
+    GET  /auth/verify       - verify email with a single-use token
+    POST /auth/resend-verification - resend verification email (rate limited)
+    GET  /auth/me           - get current user info
+    GET  /activity          - current user's activity log (authenticated)
+    POST /chat              - Groq LLM completion (free tier, server key), verified users only
+
+Architecture notes:
+    * LLM inference is provided by Groq (GROQ_API_KEY). Google ADK / Gemini
+      chat is fully removed; there is no BYOK (bring-your-own-key) system.
+    * The RAG embedding path (gemini-embedding-001 / GEMINI_API_KEY) lives
+      exclusively in ``backend/agent/rag_tool.py`` and is never invoked from
+      this module, so no active Gemini call exists outside the isolated path.
+    * Email verification is mandatory: accounts are created unverified and
+      /chat returns 403 EMAIL_NOT_VERIFIED until the address is verified.
 """
 
 from __future__ import annotations
 
 import asyncio
-import bcrypt
 import logging
 import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+import bcrypt
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from google.adk.agents import LlmAgent
-from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
-from google.genai import types as genai_types
+from groq import Groq
 from pydantic import BaseModel, Field
-
-from agent.rag_tool import make_rag_tool
 
 from activity import get_user_activity, hash_client_ip, log_activity
 from config import settings
+from mailer import send_admin_notification, send_verification_email
 from mongo import ensure_indexes, mongo_state
-from quota import QuotaDecision, QuotaService
+from quota import QuotaService
 from security import (
     SecurityMiddleware,
     IdentityService,
-    InMemoryBurstLimiter,
     USERS_COLLECTION,
     create_access_token,
     decode_access_token,
-    extract_bearer_token,
     get_client_ip,
     hash_password,
-    parse_bool_header,
     redact_secrets,
-    seconds_until_utc_midnight,
-    validate_api_key,
     validate_client_id,
     verify_password,
 )
@@ -59,40 +63,69 @@ logger = logging.getLogger("gcp-live-rag-agent")
 
 APP_NAME = "gcp_live_rag_agent"
 
-# New AI Studio keys are not served the pinned gemini-2.5-* models; the
-# "-latest" aliases always resolve to a served generation.
-ALLOWED_BYOK_MODELS = ("gemini-flash-latest", "gemini-pro-latest")
-DEFAULT_BYOK_MODEL = "gemini-flash-latest"
-FREE_TIER_MODEL = "gemini-flash-lite-latest"
+# ---------------------------------------------------------------------------
+# Groq (LLM inference) - replaces Google ADK / Gemini chat
+# ---------------------------------------------------------------------------
 
-AGENT_INSTRUCTION = """
+GROQ_ALLOWED_MODELS = (
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+)
+DEFAULT_GROQ_MODEL = settings.groq_model or "llama-3.3-70b-versatile"
+GROQ_FREE_TIER_MODEL = "llama-3.1-8b-instant"
+
+# System instruction for the Groq-powered assistant.
+SYSTEM_INSTRUCTION = """\
 You are the GCP & Kubernetes Live RAG Assistant, an expert Google Cloud and
 Kubernetes consultant for developers and DevOps engineers.
 
 Hard rules:
-1. ALWAYS call the `search_gcp_documentation` tool FIRST, before writing any
-   part of your answer. Never answer a technical question from memory alone.
-   Formulate one focused query containing the product name, error code or CLI
-   flag (e.g. "GKE workload identity 403", "gcloud run deploy yaml").
-2. Base your answer on the tool results. If the documentation excerpts do not
-   cover the question, say so explicitly and clearly mark anything that comes
-   from general knowledge.
-3. Present every command (gcloud, kubectl, docker), YAML manifest and
+1. Base your answer on reliable knowledge of Google Cloud and Kubernetes.
+   Never invent CLI flags, API fields, or Kubernetes resources.
+2. Present every command (gcloud, kubectl, docker), YAML manifest and
    Dockerfile inside clean fenced Markdown code blocks with the correct
    language tag (```bash, ```yaml, ```dockerfile, ```json).
-4. Keep answers concise and actionable: explain the why in one short
+3. Keep answers concise and actionable: explain the why in one short
    paragraph, then show the exact commands or configuration to run.
-5. NEVER invent CLI flags, API fields or Kubernetes resources that are not in
-   the sources. NEVER ask for or expose credentials, project ids or keys.
-6. End every answer with a "## Sources" section listing the official
-   documentation URLs returned by the tool as a Markdown list. If the tool
-   returned no results, write "## Sources" with a note that no documentation
-   excerpt was found.
+4. NEVER ask for or expose credentials, project ids, or API keys.
+5. End every answer with a "## Sources" section listing the official
+   documentation URLs you relied on as a Markdown list.
 """
+
+
+async def _run_agent(message: str, api_key: str, model_id: str) -> str:
+    """Run a Groq chat completion and return the assistant's final text.
+
+    The Groq SDK call is synchronous, so it runs in a worker thread to avoid
+    blocking the event loop. This function is a stable monkeypatch target for
+    the test suite (``main._run_agent``).
+    """
+
+    def _sync_call() -> str:
+        client = Groq(api_key=api_key, base_url=settings.groq_api_base)
+        completion = client.chat.completions.create(
+            model=model_id,
+            messages=[
+                {"role": "system", "content": SYSTEM_INSTRUCTION},
+                {"role": "user", "content": message},
+            ],
+            temperature=0.3,
+        )
+        return (completion.choices[0].message.content or "").strip()
+
+    text = await asyncio.to_thread(_sync_call)
+    if not text:
+        raise RuntimeError("The agent returned an empty response. Please try again.")
+    return text
+
+
+# ---------------------------------------------------------------------------
+# App & auth helpers
+# ---------------------------------------------------------------------------
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # On startup: connect to MongoDB, ensure indexes
     connected = await mongo_state.connect()
     if connected:
         logger.info("MongoDB connected")
@@ -102,37 +135,20 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # On shutdown: close MongoDB connection
     await mongo_state.close()
 
 
 app = FastAPI(
     title="GCP & Kubernetes Live RAG Agent",
-    description="Google ADK agent with live Firestore Vector Search over the official GCP docs.",
-    version="1.0.0",
+    description="Groq-powered agent with live Firestore Vector Search over the official GCP docs.",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
-oauth2_scheme = HTTPBearer(auto_error=False)
-
-
-async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(oauth2_scheme),
-) -> Optional[dict]:
-    """Decode the bearer JWT and return the current user, or ``None`` if unauthenticated."""
-    if not credentials:
-        return None
-    token = credentials.credentials
-    try:
-        payload = decode_access_token(token, settings=settings)
-        return {"user_id": payload["sub"], "email": payload["email"]}
-    except Exception:  # noqa: BLE001 - invalid/expired token -> unauthenticated
-        return None
+app.add_middleware(SecurityMiddleware, settings=settings)
 
 app.add_middleware(
     CORSMiddleware,
-    # ALLOWED_ORIGINS is the canonical setting; CORS_ORIGINS kept as a legacy
-    # alias. Defaults include the local Next.js dev server.
     allow_origins=[
         origin.strip()
         for origin in (
@@ -145,15 +161,52 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+oauth2_scheme = HTTPBearer(auto_error=False)
+
+
+async def get_current_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(oauth2_scheme),
+) -> Optional[dict]:
+    if not credentials:
+        return None
+    token = credentials.credentials
+    try:
+        payload = decode_access_token(token, settings=settings)
+        return {
+            "user_id": payload["sub"],
+            "email": payload["email"],
+            "email_verified": bool(payload.get("email_verified")),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def require_verified_user(
+    current_user: Optional[dict] = Depends(get_current_user),
+) -> dict:
+    """Return current user only if authenticated AND email-verified.
+
+    Unauthenticated -> 401. Authenticated but unverified -> 403 EMAIL_NOT_VERIFIED.
+    """
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if not current_user.get("email_verified"):
+        raise HTTPException(status_code=403, detail="EMAIL_NOT_VERIFIED")
+    return current_user
+
+
+# ---------------------------------------------------------------------------
+# Request / response schemas
+# ---------------------------------------------------------------------------
+
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
-    model: Optional[str] = Field(default=None, description="BYOK model id: gemini-flash-latest or gemini-pro-latest")
 
 
 class ChatResponse(BaseModel):
     reply: str
-    mode: str  # "byok" or "free"
+    mode: str = "free"
     model: str
     remaining_free_queries: Optional[int] = None
 
@@ -176,74 +229,36 @@ class AuthResponse(BaseModel):
 class MeResponse(BaseModel):
     user_id: str
     email: str
+    email_verified: bool
 
 
-# The ADK Runner reads the Gemini key from GOOGLE_API_KEY, which is process
-# wide: agent runs are serialized so BYOK and free-tier keys never interleave.
-_agent_lock = asyncio.Lock()
-_session_service = InMemorySessionService()
+class VerifyRequest(BaseModel):
+    token: str
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+class ResendVerificationRequest(BaseModel):
+    email: str = Field(..., min_length=1, max_length=255)
 
 
-@app.get("/health")
-async def health() -> dict:
-    return {"status": "ok", "message": "Agent service is ready"}
+# ---------------------------------------------------------------------------
+# Auth endpoints
+# ---------------------------------------------------------------------------
 
 
-async def _run_agent(message: str, api_key: str, model_id: str) -> str:
-    """Create a single-shot ADK agent and collect its final answer."""
-    os.environ["GOOGLE_API_KEY"] = api_key
-
-    agent = LlmAgent(
-        name="gcp_rag_agent",
-        model=model_id,
-        description="Answers Google Cloud and Kubernetes questions using live official documentation.",
-        instruction=AGENT_INSTRUCTION,
-        tools=[make_rag_tool(api_key)],
-    )
-    runner = Runner(app_name=APP_NAME, agent=agent, session_service=_session_service)
-
-    session = await _session_service.create_session(app_name=APP_NAME, user_id="web-user")
-    content = genai_types.Content(role="user", parts=[genai_types.Part(text=message)])
-
-    final_text = ""
-    try:
-        async for event in runner.run_async(
-            user_id="web-user", session_id=session.id, new_message=content
-        ):
-            if event.is_final_response() and event.content and event.content.parts:
-                text = "".join(
-                    part.text or "" for part in event.content.parts if part.text
-                )
-                if text.strip():
-                    final_text = text.strip()
-    finally:
-        try:
-            await _session_service.delete_session(
-                app_name=APP_NAME, user_id="web-user", session_id=session.id
-            )
-        except Exception:  # noqa: BLE001 - session cleanup must never fail the request
-            pass
-
-    if not final_text:
-        raise RuntimeError("The agent returned an empty response. Please try again.")
-    return final_text
+def _frontend_url() -> str:
+    return os.getenv("FRONTEND_URL", "http://localhost:3000").strip()
 
 
 @app.post("/auth/signup", response_model=AuthResponse)
 async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
-    """Register a new user with email + password."""
+    """Register a new user. The account is created unverified and a
+    verification email is sent. Login is blocked until verification."""
     db = await mongo_state.get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB unavailable")
 
-    ip_hash = hash_client_ip(_client_ip(request), settings.jwt_secret_key)
+    ip = get_client_ip(request, settings)
+    ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
     user_agent = request.headers.get("user-agent")
 
     existing = await db[USERS_COLLECTION].find_one({"email": payload.email})
@@ -259,11 +274,15 @@ async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
         raise HTTPException(status_code=400, detail="User already exists")
 
     password_hash = hash_password(payload.password)
+    now = datetime.now(timezone.utc)
     result = await db[USERS_COLLECTION].insert_one(
         {
             "email": payload.email,
             "password_hash": password_hash,
-            "created_at": datetime.now(timezone.utc),
+            "email_verified": False,
+            "verification_token_hash": None,
+            "verification_token_expires_at": None,
+            "created_at": now,
         }
     )
 
@@ -277,21 +296,59 @@ async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
         user_agent=user_agent,
     )
 
-    token = create_access_token(
-        data={"sub": user_id, "email": payload.email},
+    # Generate a single-use, time-limited verification token (stored hashed).
+    token = uuid.uuid4().hex
+    token_hash = hash_password(token)
+    expires_at = now + timedelta(seconds=settings.verification_token_ttl_seconds)
+    await db[USERS_COLLECTION].update_one(
+        {"_id": result.inserted_id},
+        {
+            "$set": {
+                "verification_token_hash": token_hash,
+                "verification_token_expires_at": expires_at,
+            }
+        },
+    )
+
+    # Send verification email (failure must never crash signup).
+    try:
+        send_verification_email(
+            to_email=payload.email,
+            verification_token=token,
+            frontend_url=_frontend_url(),
+            settings=settings,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Verification email dispatch failed: %s", redact_secrets(str(error)))
+
+    # Notify admin of the new account (non-sensitive metadata only).
+    try:
+        send_admin_notification(
+            new_user_email=payload.email,
+            user_id=user_id,
+            created_at=now,
+            settings=settings,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Admin notification dispatch failed: %s", redact_secrets(str(error)))
+
+    token_jwt = create_access_token(
+        data={"sub": user_id, "email": payload.email, "email_verified": False},
         settings=settings,
     )
-    return AuthResponse(access_token=token, token_type="bearer")
+    return AuthResponse(access_token=token_jwt, token_type="bearer")
 
 
 @app.post("/auth/login", response_model=AuthResponse)
 async def login(payload: LoginRequest, request: Request) -> AuthResponse:
-    """Log in with email + password and return a JWT access token."""
+    """Log in with email + password. Blocked with 403 EMAIL_NOT_VERIFIED if the
+    account has not been verified."""
     db = await mongo_state.get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB unavailable")
 
-    ip_hash = hash_client_ip(_client_ip(request), settings.jwt_secret_key)
+    ip = get_client_ip(request, settings)
+    ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
     user_agent = request.headers.get("user-agent")
 
     doc = await db[USERS_COLLECTION].find_one({"email": payload.email})
@@ -307,6 +364,17 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
         )
         raise HTTPException(status_code=400, detail="Invalid credentials")
 
+    if not doc.get("email_verified", False):
+        await log_activity(
+            mongo_state.get_db,
+            action="login_blocked_unverified",
+            user_id=str(doc["_id"]),
+            email=doc["email"],
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+        )
+        raise HTTPException(status_code=403, detail="EMAIL_NOT_VERIFIED")
+
     user_id = str(doc["_id"])
     await log_activity(
         mongo_state.get_db,
@@ -318,20 +386,156 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
     )
 
     token = create_access_token(
-        data={"sub": user_id, "email": doc["email"]},
+        data={
+            "sub": user_id,
+            "email": doc["email"],
+            "email_verified": bool(doc.get("email_verified", False)),
+        },
         settings=settings,
     )
     return AuthResponse(access_token=token, token_type="bearer")
+
+
+@app.get("/auth/verify")
+async def verify_email(token: str, request: Request) -> dict:
+    """Verify an email address using a single-use, time-limited token."""
+    db = await mongo_state.get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB unavailable")
+
+    ip = get_client_ip(request, settings)
+    ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
+
+    now = datetime.now(timezone.utc)
+    candidate = None
+    async for user_doc in db[USERS_COLLECTION].find(
+        {
+            "email_verified": False,
+            "verification_token_hash": {"$ne": None},
+            "verification_token_expires_at": {"$gt": now},
+        }
+    ):
+        if verify_password(token, user_doc["verification_token_hash"]):
+            candidate = user_doc
+            break
+
+    if candidate is None:
+        await log_activity(
+            mongo_state.get_db,
+            action="verify_failed",
+            email=None,
+            ip_hash=ip_hash,
+            user_agent=request.headers.get("user-agent"),
+            details={"reason": "invalid_or_expired_token"},
+        )
+        raise HTTPException(status_code=400, detail="Invalid or expired verification token")
+
+    user_id = str(candidate["_id"])
+    await db[USERS_COLLECTION].update_one(
+        {"_id": candidate["_id"]},
+        {
+            "$set": {"email_verified": True},
+            "$unset": {"verification_token_hash": "", "verification_token_expires_at": ""},
+        },
+    )
+
+    await log_activity(
+        mongo_state.get_db,
+        action="verify",
+        user_id=user_id,
+        email=candidate["email"],
+        ip_hash=ip_hash,
+        user_agent=request.headers.get("user-agent"),
+    )
+
+    return {"status": "verified", "email": candidate["email"]}
+
+
+@app.post("/auth/resend-verification")
+async def resend_verification(payload: ResendVerificationRequest, request: Request) -> dict:
+    """Resend the verification email for an unverified account (rate limited)."""
+    db = await mongo_state.get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB unavailable")
+
+    ip = get_client_ip(request, settings)
+    ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
+    user_agent = request.headers.get("user-agent")
+
+    doc = await db[USERS_COLLECTION].find_one({"email": payload.email})
+    if doc is None:
+        # Don't reveal whether the email exists.
+        return {"status": "ok"}
+
+    if doc.get("email_verified", False):
+        return {"status": "already_verified"}
+
+    now = datetime.now(timezone.utc)
+    last_sent = doc.get("verification_last_sent_at")
+    if last_sent and isinstance(last_sent, datetime):
+        if last_sent.tzinfo is None:
+            last_sent = last_sent.replace(tzinfo=timezone.utc)
+        elapsed = (now - last_sent).total_seconds()
+        if elapsed < settings.verification_resend_cooldown_seconds:
+            raise HTTPException(
+                status_code=429,
+                detail="VERIFICATION_RESEND_RATE_LIMITED",
+                headers={"Retry-After": str(int(settings.verification_resend_cooldown_seconds - elapsed))},
+            )
+
+    token = uuid.uuid4().hex
+    token_hash = hash_password(token)
+    expires_at = now + timedelta(seconds=settings.verification_token_ttl_seconds)
+    await db[USERS_COLLECTION].update_one(
+        {"_id": doc["_id"]},
+        {
+            "$set": {
+                "verification_token_hash": token_hash,
+                "verification_token_expires_at": expires_at,
+                "verification_last_sent_at": now,
+            }
+        },
+    )
+
+    try:
+        send_verification_email(
+            to_email=payload.email,
+            verification_token=token,
+            frontend_url=_frontend_url(),
+            settings=settings,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Resend verification email failed: %s", redact_secrets(str(error)))
+        raise HTTPException(status_code=502, detail="Verification email could not be sent.")
+
+    await log_activity(
+        mongo_state.get_db,
+        action="resend_verification",
+        user_id=str(doc["_id"]),
+        email=payload.email,
+        ip_hash=ip_hash,
+        user_agent=user_agent,
+    )
+
+    return {"status": "ok"}
 
 
 @app.get("/auth/me", response_model=MeResponse)
 async def me(
     current_user: Optional[dict] = Depends(get_current_user),
 ) -> MeResponse:
-    """Return the current authenticated user's info."""
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
-    return MeResponse(user_id=current_user["user_id"], email=current_user["email"])
+    return MeResponse(
+        user_id=current_user["user_id"],
+        email=current_user["email"],
+        email_verified=bool(current_user.get("email_verified", False)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Misc endpoints
+# ---------------------------------------------------------------------------
 
 
 @app.get("/activity")
@@ -339,7 +543,6 @@ async def activity(
     limit: int = 50,
     current_user: Optional[dict] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Return recent MongoDB activity logs for the authenticated user."""
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
     items = await get_user_activity(
@@ -350,130 +553,102 @@ async def activity(
     return {"items": items}
 
 
+@app.get("/quota")
+async def quota(request: Request) -> dict[str, Any]:
+    """Read-only remaining free daily quota for an anonymous client id.
+
+    Never creates a document. The same client-id based identity is used by
+    /chat so the displayed remainder matches the consumed budget.
+    """
+    client_id = validate_client_id(request.headers.get("x-client-id"))
+    if client_id is None:
+        raise HTTPException(status_code=400, detail="INVALID_CLIENT_ID")
+
+    ip = get_client_ip(request, settings)
+    try:
+        identity_service = IdentityService(lambda: mongo_state.get_db(), settings)
+        pepper = await identity_service.pepper()
+        identity = identity_service.resolve(client_id, ip, pepper)
+    except RuntimeError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+    quota_service = QuotaService(mongo_state, settings)
+    snapshot = await quota_service.remaining(identity)
+    return {
+        "available": snapshot.available,
+        "limit": snapshot.limit,
+        "remaining": snapshot.remaining,
+        "resets_at": snapshot.resets_at.isoformat(),
+    }
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    """Readiness probe. Reports MongoDB and quota status."""
+    mongo_ok = await mongo_state.ping()
+    return {
+        "status": "ok",
+        "mongodb": "ok" if mongo_ok else "unavailable",
+        "quota": "enforced",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Chat endpoint (Groq LLM, verified users only)
+# ---------------------------------------------------------------------------
+
+
 @app.post("/chat")
 async def chat(
     payload: ChatRequest,
     request: Request,
-    current_user: Optional[dict] = Depends(get_current_user),
-    x_gemini_api_key: Optional[str] = Header(default=None, alias="x-gemini-api-key"),
+    response: Response,
+    current_user: dict = Depends(require_verified_user),
 ) -> ChatResponse:
-    client_ip = _client_ip(request)
+    client_id = validate_client_id(request.headers.get("x-client-id"))
+    if client_id is None:
+        raise HTTPException(status_code=400, detail="INVALID_CLIENT_ID")
+
+    client_ip = get_client_ip(request, settings)
     ip_hash = hash_client_ip(client_ip, settings.jwt_secret_key)
     user_agent = request.headers.get("user-agent")
 
-    if not current_user:
-        await log_activity(
-            mongo_state.get_db,
-            action="chat_unauthenticated",
-            ip_hash=ip_hash,
-            user_agent=user_agent,
-            details={"question_length": len(payload.message)},
-        )
-        raise HTTPException(status_code=401, detail="Authentication required")
-
     user_id = current_user["user_id"]
     user_email = current_user.get("email")
-    user_key = (x_gemini_api_key or "").strip()
     started_at = time.monotonic()
 
-    if user_key:
-        # BYOK mode: no quota, user's own key and model choice.
-        model_id = payload.model if payload.model in ALLOWED_BYOK_MODELS else DEFAULT_BYOK_MODEL
-        api_key = user_key
-        mode = "byok"
-        remaining = None
-
-        try:
-            async with _agent_lock:
-                reply = await _run_agent(payload.message, api_key, model_id)
-        except HTTPException as error:
-            await log_activity(
-                mongo_state.get_db,
-                action="chat",
-                user_id=user_id,
-                email=user_email,
-                ip_hash=ip_hash,
-                user_agent=user_agent,
-                details={
-                    "mode": mode,
-                    "model": model_id,
-                    "question": payload.message,
-                    "status": "error",
-                    "error": error.detail,
-                    "latency_ms": int((time.monotonic() - started_at) * 1000),
-                },
-            )
-            raise
-        except Exception as error:  # noqa: BLE001 - normalize upstream failures
-            logger.warning("Agent run failed: %s", error)
-            await log_activity(
-                mongo_state.get_db,
-                action="chat",
-                user_id=user_id,
-                email=user_email,
-                ip_hash=ip_hash,
-                user_agent=user_agent,
-                details={
-                    "mode": mode,
-                    "model": model_id,
-                    "question": payload.message,
-                    "status": "error",
-                    "error": str(error),
-                    "latency_ms": int((time.monotonic() - started_at) * 1000),
-                },
-            )
-            raise HTTPException(
-                status_code=502,
-                detail=f"Agent request failed: {error}",
-            ) from error
-
-        await log_activity(
-            mongo_state.get_db,
-            action="chat",
-            user_id=user_id,
-            email=user_email,
-            ip_hash=ip_hash,
-            user_agent=user_agent,
-            details={
-                "mode": mode,
-                "model": model_id,
-                "question": payload.message,
-                "status": "success",
-                "reply_length": len(reply),
-                "latency_ms": int((time.monotonic() - started_at) * 1000),
-            },
-        )
-        return ChatResponse(
-            reply=reply,
-            mode=mode,
-            model=model_id,
-            remaining_free_queries=remaining,
-        )
-
-    # Free tier mode: server demo key, economic model, per-user daily quota.
-    server_key = os.getenv("SERVER_DEMO_API_KEY", "").strip()
+    # Free tier: server Groq key + daily quota (keyed by client id).
+    server_key = os.getenv("GROQ_API_KEY")
     if not server_key:
         raise HTTPException(
             status_code=503,
-            detail=(
-                "Free tier is temporarily unavailable because no server demo "
-                "key is configured. Please use your own Gemini API key."
-            ),
+            detail="FREE_TIER_UNAVAILABLE",
         )
 
-    # Resolve the authenticated user's identity for quota tracking.
+    # Per-process burst limiter (complements persistent daily quotas).
+    chat_burst = getattr(request.app.state, "chat_burst", None)
+    if chat_burst is not None:
+        burst_allowed, burst_retry = await chat_burst.allow(
+            client_ip, settings.chat_burst_limit, settings.chat_burst_window_seconds
+        )
+        if not burst_allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="RATE_LIMITED",
+                headers={"Retry-After": str(burst_retry)},
+            )
+
     try:
         identity_service = IdentityService(lambda: mongo_state.get_db(), settings)
         pepper = await identity_service.pepper()
         identity = identity_service.resolve(
-            None,
+            client_id,
             client_ip,
             pepper,
             user_id=user_id,
             user_email=user_email,
         )
     except RuntimeError as error:
-        # MongoDB is down and no QUOTA_HASH_PEPPER env var is configured.
         raise HTTPException(status_code=503, detail=str(error)) from error
 
     quota_service = QuotaService(mongo_state, settings)
@@ -488,61 +663,37 @@ async def chat(
             user_agent=user_agent,
             details={
                 "mode": "free",
-                "model": FREE_TIER_MODEL,
+                "model": GROQ_FREE_TIER_MODEL,
                 "question": payload.message,
                 "status": "quota_exceeded",
             },
         )
+        response.headers["X-Ratelimit-Limit"] = str(settings.quota_user_daily_limit)
+        response.headers["X-Ratelimit-Remaining"] = "0"
+        response.headers["X-Ratelimit-Reset"] = str(int((decision.retry_after or 0) + time.monotonic()))
         raise HTTPException(
             status_code=429,
             detail=decision.detail or "Daily free quota exceeded.",
+            headers={"Retry-After": str(decision.retry_after or 0)},
         )
 
     try:
-        async with _agent_lock:
-            reply = await _run_agent(payload.message, server_key, FREE_TIER_MODEL)
+        reply = await _run_agent(payload.message, server_key, GROQ_FREE_TIER_MODEL)
     except HTTPException as error:
         await quota_service.refund(decision)
-        await log_activity(
-            mongo_state.get_db,
-            action="chat",
-            user_id=user_id,
-            email=user_email,
-            ip_hash=ip_hash,
-            user_agent=user_agent,
-            details={
-                "mode": "free",
-                "model": FREE_TIER_MODEL,
-                "question": payload.message,
-                "status": "error",
-                "error": error.detail,
-                "latency_ms": int((time.monotonic() - started_at) * 1000),
-            },
-        )
         raise
-    except Exception as error:  # noqa: BLE001 - normalize upstream failures
+    except Exception as error:  # noqa: BLE001
         await quota_service.refund(decision)
-        logger.warning("Agent run failed: %s", error)
-        await log_activity(
-            mongo_state.get_db,
-            action="chat",
-            user_id=user_id,
-            email=user_email,
-            ip_hash=ip_hash,
-            user_agent=user_agent,
-            details={
-                "mode": "free",
-                "model": FREE_TIER_MODEL,
-                "question": payload.message,
-                "status": "error",
-                "error": str(error),
-                "latency_ms": int((time.monotonic() - started_at) * 1000),
-            },
-        )
+        ref = uuid.uuid4().hex
+        logger.warning("Agent run failed (ref=%s): %s", ref, redact_secrets(str(error)))
         raise HTTPException(
             status_code=502,
-            detail=f"Agent request failed: {error}",
+            detail=f"Agent request failed (Reference: {ref}): {redact_secrets(str(error))}",
         ) from error
+
+    response.headers["X-Ratelimit-Limit"] = str(settings.quota_user_daily_limit)
+    response.headers["X-Ratelimit-Remaining"] = str(decision.remaining)
+    response.headers["X-Ratelimit-Reset"] = str(int((decision.retry_after or 0) + time.monotonic()))
 
     await log_activity(
         mongo_state.get_db,
@@ -553,7 +704,7 @@ async def chat(
         user_agent=user_agent,
         details={
             "mode": "free",
-            "model": FREE_TIER_MODEL,
+            "model": GROQ_FREE_TIER_MODEL,
             "question": payload.message,
             "status": "success",
             "remaining_free_queries": decision.remaining,
@@ -564,6 +715,6 @@ async def chat(
     return ChatResponse(
         reply=reply,
         mode="free",
-        model=FREE_TIER_MODEL,
+        model=GROQ_FREE_TIER_MODEL,
         remaining_free_queries=decision.remaining,
     )

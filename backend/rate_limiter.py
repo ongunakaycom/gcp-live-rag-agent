@@ -11,8 +11,8 @@ key stays deterministic for atomic transactions while the raw IP is never
 written to the database (GDPR data-minimization).
 
 Both counters are checked and incremented inside a single Firestore
-transaction, so concurrent requests can never exceed the limits. BYOK requests
-never touch this module.
+transaction, so concurrent requests can never exceed the limits. User-supplied
+Groq API keys bypass this module.
 
 If Firestore is temporarily unavailable the limiter fails open (the request is
 allowed and a warning is logged): quota protection is best-effort for a demo
@@ -36,11 +36,11 @@ RATE_LIMITS_COLLECTION = "rate_limits"
 
 USER_QUOTA_EXCEEDED = (
     "USER_QUOTA_EXCEEDED: Daily free limit (3 queries) reached. "
-    "Please enter your own Gemini API key to continue without limits."
+    "Please enter your own Groq API key to continue without limits."
 )
 GLOBAL_QUOTA_EXCEEDED = (
     "GLOBAL_QUOTA_EXCEEDED: Daily community free quota reached. "
-    "Please enter your own Gemini API key to continue."
+    "Please enter your own Groq API key to continue."
 )
 
 
