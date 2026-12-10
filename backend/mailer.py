@@ -1,4 +1,4 @@
-"""Transactional email service using Google Workspace SMTP (STARTTLS / SSL).
+"""Transactional email service using Resend HTTPS API (Port 443) with SMTP fallback.
 
 Sends:
 1. Email verification tokens to newly registered users.
@@ -7,20 +7,74 @@ Sends:
 Security & Hygiene:
 - Passwords, verification tokens, and API keys are NEVER included in emails or logs.
 - Mail dispatch is wrapped in try/except; failures are logged cleanly and never crash signup.
+- Resend HTTPS API (Port 443) is preferred because Render's free tier blocks outbound
+  SMTP ports (587/465). SMTP is kept as a fallback for local development.
 """
 
 from __future__ import annotations
 
 import email.message
 import logging
+import os
 import smtplib
 from datetime import datetime, timezone
 from typing import Optional
+
+import requests
 
 from config import Settings
 from security import redact_secrets
 
 logger = logging.getLogger("gcp-live-rag-agent.mailer")
+
+RESEND_API_URL = "https://api.resend.com/emails"
+
+
+def _send_via_resend(
+    *,
+    api_key: str,
+    from_addr: str,
+    to_email: str,
+    subject: str,
+    html_content: str,
+    text_content: str,
+) -> bool:
+    """Send email over HTTPS (Port 443) via Resend API — Render free-tier friendly."""
+    sender = from_addr if "<" in from_addr else f"GCP Live RAG Agent <{from_addr}>"
+    try:
+        response = requests.post(
+            RESEND_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "from": sender,
+                "to": [to_email],
+                "subject": subject,
+                "html": html_content,
+                "text": text_content,
+            },
+            timeout=8,
+        )
+        if response.status_code >= 400:
+            logger.warning(
+                "Resend API error (%s) to %s: %s",
+                response.status_code,
+                to_email,
+                redact_secrets(response.text),
+            )
+            return False
+        logger.info("Email sent via Resend to %s: %s", to_email, subject)
+        return True
+    except Exception as error:  # noqa: BLE001
+        logger.warning(
+            "Resend request failed to %s (%s): %s",
+            to_email,
+            subject,
+            redact_secrets(str(error)),
+        )
+        return False
 
 
 def send_email(
@@ -31,9 +85,25 @@ def send_email(
     text_content: str,
     settings: Settings,
 ) -> bool:
-    """Send a transactional email via SMTP. Returns True on success, False on failure."""
+    """Send a transactional email via Resend HTTPS API (preferred) or SMTP fallback."""
+    resend_key = (
+        getattr(settings, "resend_api_key", "") or os.getenv("RESEND_API_KEY", "")
+    ).strip()
+    if resend_key:
+        return _send_via_resend(
+            api_key=resend_key,
+            from_addr=settings.smtp_from,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=text_content,
+        )
+
     if not settings.smtp_user or not settings.smtp_app_password:
-        logger.info("SMTP credentials not configured; skipping email to %s", to_email)
+        logger.info(
+            "Neither RESEND_API_KEY nor SMTP credentials configured; skipping email to %s",
+            to_email,
+        )
         return False
 
     msg = email.message.EmailMessage()
@@ -46,12 +116,16 @@ def send_email(
     try:
         if settings.smtp_port == 465:
             # SSL / SMTPS
-            with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+            with smtplib.SMTP_SSL(
+                settings.smtp_host, settings.smtp_port, timeout=15
+            ) as server:
                 server.login(settings.smtp_user, settings.smtp_app_password)
                 server.send_message(msg)
         else:
             # STARTTLS (default port 587 or 25)
-            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+            with smtplib.SMTP(
+                settings.smtp_host, settings.smtp_port, timeout=15
+            ) as server:
                 server.starttls()
                 server.login(settings.smtp_user, settings.smtp_app_password)
                 server.send_message(msg)

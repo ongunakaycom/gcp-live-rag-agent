@@ -79,6 +79,8 @@ export default function AuthModal({
     setIsLoading(false);
 
     if (res.ok && res.access_token) {
+      // Persist the token so handleCheckVerified can re-fetch /auth/me after verification.
+      sessionStorage.setItem("gcp_rag_token", res.access_token);
       // After signup/login, confirm verification status before granting access.
       const userData = await fetchMe(apiUrl, res.access_token);
       if (userData) {
@@ -131,8 +133,15 @@ export default function AuthModal({
     if (token) {
       const userData = await fetchMe(apiUrl, token);
       if (userData?.email_verified) {
+        // Re-login to obtain a fresh JWT with email_verified=true so that
+        // subsequent /chat calls are not rejected with 403 EMAIL_NOT_VERIFIED.
+        const loginRes = await login(apiUrl, userData.email, password);
+        const freshToken = loginRes.ok && loginRes.access_token ? loginRes.access_token : token;
+        if (loginRes.ok && loginRes.access_token) {
+          sessionStorage.setItem("gcp_rag_token", freshToken);
+        }
         setVerified(true);
-        onSuccess(userData, token);
+        onSuccess(userData, freshToken);
         onClose();
         return;
       }

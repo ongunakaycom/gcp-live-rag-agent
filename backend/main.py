@@ -24,6 +24,7 @@ Architecture notes:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import time
@@ -33,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import bcrypt
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -249,39 +250,70 @@ def _frontend_url() -> str:
     return os.getenv("FRONTEND_URL", "http://localhost:3000").strip()
 
 
+def _hash_verification_token(token: str) -> str:
+    """Fast SHA-256 hash for high-entropy UUID verification tokens.
+
+    Verification tokens are uuid.uuid4().hex (128 bits of entropy), so SHA-256
+    is more than sufficient and avoids the ~100ms bcrypt cost per verification.
+    A bcrypt fallback is kept in verify_email for tokens hashed by older code.
+    """
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 @app.post("/auth/signup", response_model=AuthResponse)
-async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
+async def signup(
+    payload: SignupRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> AuthResponse:
     """Register a new user. The account is created unverified and a
-    verification email is sent. Login is blocked until verification."""
+    verification email is sent. Login is blocked until verification.
+
+    Email dispatch is moved to BackgroundTasks so the HTTP response returns
+    immediately instead of waiting on SMTP/Resend I/O (which can block on
+    Render's free tier and surface as 502/CORS errors in the browser).
+    """
     db = await mongo_state.get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="MongoDB unavailable")
 
+    normalized_email = payload.email.strip().lower()
     ip = get_client_ip(request, settings)
     ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
     user_agent = request.headers.get("user-agent")
 
-    existing = await db[USERS_COLLECTION].find_one({"email": payload.email})
+    existing = await db[USERS_COLLECTION].find_one({"email": normalized_email})
     if existing:
+        if not existing.get("email_verified", False):
+            # Existing unverified account: guide the frontend to the verify/resend
+            # flow instead of returning a generic 400 "user already exists".
+            raise HTTPException(status_code=403, detail="EMAIL_NOT_VERIFIED")
         await log_activity(
             mongo_state.get_db,
             action="signup_failed",
-            email=payload.email,
+            email=normalized_email,
             ip_hash=ip_hash,
             user_agent=user_agent,
             details={"reason": "user_already_exists"},
         )
         raise HTTPException(status_code=400, detail="User already exists")
 
-    password_hash = hash_password(payload.password)
+    # Hash password off the event loop (bcrypt is CPU-bound).
+    password_hash = await asyncio.to_thread(hash_password, payload.password)
     now = datetime.now(timezone.utc)
+
+    # Generate a single-use, time-limited verification token (stored hashed).
+    token = uuid.uuid4().hex
+    token_hash = _hash_verification_token(token)
+    expires_at = now + timedelta(seconds=settings.verification_token_ttl_seconds)
+
     result = await db[USERS_COLLECTION].insert_one(
         {
-            "email": payload.email,
+            "email": normalized_email,
             "password_hash": password_hash,
             "email_verified": False,
-            "verification_token_hash": None,
-            "verification_token_expires_at": None,
+            "verification_token_hash": token_hash,
+            "verification_token_expires_at": expires_at,
             "created_at": now,
         }
     )
@@ -291,29 +323,32 @@ async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
         mongo_state.get_db,
         action="signup",
         user_id=user_id,
-        email=payload.email,
+        email=normalized_email,
         ip_hash=ip_hash,
         user_agent=user_agent,
     )
 
-    # Generate a single-use, time-limited verification token (stored hashed).
-    token = uuid.uuid4().hex
-    token_hash = hash_password(token)
-    expires_at = now + timedelta(seconds=settings.verification_token_ttl_seconds)
-    await db[USERS_COLLECTION].update_one(
-        {"_id": result.inserted_id},
-        {
-            "$set": {
-                "verification_token_hash": token_hash,
-                "verification_token_expires_at": expires_at,
-            }
-        },
+    # Dispatch emails in the background so the response is not delayed.
+    background_tasks.add_task(
+        _dispatch_signup_emails, normalized_email, token, user_id, now
     )
 
-    # Send verification email (failure must never crash signup).
+    token_jwt = create_access_token(
+        data={"sub": user_id, "email": normalized_email, "email_verified": False},
+        settings=settings,
+    )
+    return AuthResponse(access_token=token_jwt, token_type="bearer")
+
+
+def _dispatch_signup_emails(email: str, token: str, user_id: str, created_at: datetime) -> None:
+    """Send verification email and admin notification in the background.
+
+    Runs after the HTTP response is returned; failures are logged cleanly and
+    never crash the signup flow.
+    """
     try:
         send_verification_email(
-            to_email=payload.email,
+            to_email=email,
             verification_token=token,
             frontend_url=_frontend_url(),
             settings=settings,
@@ -321,22 +356,15 @@ async def signup(payload: SignupRequest, request: Request) -> AuthResponse:
     except Exception as error:  # noqa: BLE001
         logger.warning("Verification email dispatch failed: %s", redact_secrets(str(error)))
 
-    # Notify admin of the new account (non-sensitive metadata only).
     try:
         send_admin_notification(
-            new_user_email=payload.email,
+            new_user_email=email,
             user_id=user_id,
-            created_at=now,
+            created_at=created_at,
             settings=settings,
         )
     except Exception as error:  # noqa: BLE001
         logger.warning("Admin notification dispatch failed: %s", redact_secrets(str(error)))
-
-    token_jwt = create_access_token(
-        data={"sub": user_id, "email": payload.email, "email_verified": False},
-        settings=settings,
-    )
-    return AuthResponse(access_token=token_jwt, token_type="bearer")
 
 
 @app.post("/auth/login", response_model=AuthResponse)
@@ -351,7 +379,7 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
     ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
     user_agent = request.headers.get("user-agent")
 
-    doc = await db[USERS_COLLECTION].find_one({"email": payload.email})
+    doc = await db[USERS_COLLECTION].find_one({"email": payload.email.strip().lower()})
     if doc is None or not verify_password(payload.password, doc["password_hash"]):
         await log_activity(
             mongo_state.get_db,
@@ -407,17 +435,29 @@ async def verify_email(token: str, request: Request) -> dict:
     ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
 
     now = datetime.now(timezone.utc)
-    candidate = None
-    async for user_doc in db[USERS_COLLECTION].find(
+
+    # 1. Fast O(1) SHA-256 lookup (tokens hashed by current code).
+    sha_hash = _hash_verification_token(token)
+    candidate = await db[USERS_COLLECTION].find_one(
         {
             "email_verified": False,
-            "verification_token_hash": {"$ne": None},
+            "verification_token_hash": sha_hash,
             "verification_token_expires_at": {"$gt": now},
         }
-    ):
-        if verify_password(token, user_doc["verification_token_hash"]):
-            candidate = user_doc
-            break
+    )
+
+    # 2. Backward-compatible bcrypt scan (tokens hashed by older code).
+    if candidate is None:
+        async for user_doc in db[USERS_COLLECTION].find(
+            {
+                "email_verified": False,
+                "verification_token_hash": {"$regex": r"^\$2[aby]\$"},
+                "verification_token_expires_at": {"$gt": now},
+            }
+        ):
+            if verify_password(token, user_doc["verification_token_hash"]):
+                candidate = user_doc
+                break
 
     if candidate is None:
         await log_activity(
@@ -474,7 +514,7 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
     ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
     user_agent = request.headers.get("user-agent")
 
-    doc = await db[USERS_COLLECTION].find_one({"email": payload.email})
+    doc = await db[USERS_COLLECTION].find_one({"email": payload.email.strip().lower()})
     if doc is None:
         # Don't reveal whether the email exists.
         return {"status": "ok"}
@@ -496,7 +536,7 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
             )
 
     token = uuid.uuid4().hex
-    token_hash = hash_password(token)
+    token_hash = _hash_verification_token(token)
     expires_at = now + timedelta(seconds=settings.verification_token_ttl_seconds)
     await db[USERS_COLLECTION].update_one(
         {"_id": doc["_id"]},
@@ -510,8 +550,9 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
     )
 
     try:
-        sent = send_verification_email(
-            to_email=payload.email,
+        sent = await asyncio.to_thread(
+            send_verification_email,
+            to_email=payload.email.strip().lower(),
             verification_token=token,
             frontend_url=_frontend_url(),
             settings=settings,
@@ -546,10 +587,18 @@ async def me(
 ) -> MeResponse:
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
+    # Read email_verified from MongoDB so the value stays fresh after the user
+    # verifies their email (the JWT claim can't be updated without re-issuing).
+    db = await mongo_state.get_db()
+    email_verified = bool(current_user.get("email_verified", False))
+    if db is not None:
+        doc = await db[USERS_COLLECTION].find_one({"email": current_user["email"]})
+        if doc is not None:
+            email_verified = bool(doc.get("email_verified", False))
     return MeResponse(
         user_id=current_user["user_id"],
         email=current_user["email"],
-        email_verified=bool(current_user.get("email_verified", False)),
+        email_verified=email_verified,
     )
 
 

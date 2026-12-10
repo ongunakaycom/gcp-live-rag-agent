@@ -123,6 +123,9 @@ class Settings:
     groq_api_base: str
     groq_model: str
 
+    # --- Email delivery (Resend HTTPS API preferred, SMTP fallback) -------
+    resend_api_key: str
+
     # --- HTTP / security ---------------------------------------------------
     allowed_origins: list[str]
     trust_proxy_headers: bool
@@ -191,6 +194,7 @@ class Settings:
             groq_api_key=_raw("GROQ_API_KEY"),
             groq_api_base=_raw("GROQ_API_BASE", DEFAULT_GROQ_API_BASE),
             groq_model=_raw("GROQ_MODEL", DEFAULT_GROQ_MODEL),
+            resend_api_key=_raw("RESEND_API_KEY"),
         )
 
 
