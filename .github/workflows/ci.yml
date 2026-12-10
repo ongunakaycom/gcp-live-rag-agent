@@ -77,12 +77,16 @@ jobs:
   deploy-backend:
     name: Deploy backend to Render
     needs: test
-    if: github.ref == 'refs/heads/main' && secrets.RENDER_DEPLOY_HOOK != ''
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Trigger Render deploy
         run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
+          echo "RENDER_DEPLOY_HOOK secret not set, skipping deploy"
+          exit 0
+          fi
           response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}")
           http_code=$(echo "$response" | tail -n1)
           body=$(echo "$response" | sed '$d')
@@ -96,12 +100,16 @@ jobs:
   deploy-frontend:
     name: Deploy frontend to Vercel
     needs: test
-    if: github.ref == 'refs/heads/main' && secrets.VERCEL_DEPLOY_HOOK != ''
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Trigger Vercel deploy
         run: |
+          if [ -z "${{ secrets.VERCEL_DEPLOY_HOOK }}" ]; then
+          echo "VERCEL_DEPLOY_HOOK secret not set, skipping deploy"
+          exit 0
+          fi
           response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}")
           http_code=$(echo "$response" | tail -n1)
           body=$(echo "$response" | sed '$d')
