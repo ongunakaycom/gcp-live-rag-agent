@@ -448,6 +448,18 @@ async def verify_email(token: str, request: Request) -> dict:
         user_agent=request.headers.get("user-agent"),
     )
 
+    # Notify admin when a new account completes email verification
+    # (non-sensitive metadata only; failure never crashes verification).
+    try:
+        send_admin_notification(
+            new_user_email=candidate["email"],
+            user_id=user_id,
+            created_at=now,
+            settings=settings,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Admin verification notification failed: %s", redact_secrets(str(error)))
+
     return {"status": "verified", "email": candidate["email"]}
 
 
