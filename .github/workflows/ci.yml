@@ -38,25 +38,22 @@ jobs:
 
       - name: Install backend dependencies
         working-directory: backend
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-dev.txt
 
       - name: Wait for MongoDB to be ready
-        working-directory: backend
         run: |
-          python -c "
-import pymongo, time, sys
-for i in range(30):
-    try:
-        client = pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000)
-        client.admin.command('ping')
-        print('MongoDB is ready')
-        sys.exit(0)
-    except Exception:
-        print(f'Waiting for MongoDB... ({i+1}/30)')
-        time.sleep(2)
-print('MongoDB did not become ready in time')
-sys.exit(1)
-"
+          for i in $(seq 1 30); do
+          if python -c "import pymongo; pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000).admin.command('ping')" 2>/dev/null; then
+          echo "MongoDB is ready"
+          exit 0
+          fi
+          echo "Waiting for MongoDB... ($i/30)"
+          sleep 2
+          done
+          echo "MongoDB did not become ready in time"
+          exit 1
 
       - name: Lint (ruff)
         working-directory: backend
@@ -96,8 +93,8 @@ sys.exit(1)
           echo "Render deploy HTTP $http_code"
           echo "$body"
           if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
-            echo "Render deploy failed with HTTP $http_code"
-            exit 1
+          echo "Render deploy failed with HTTP $http_code"
+          exit 1
           fi
 
   deploy-frontend:
@@ -115,6 +112,6 @@ sys.exit(1)
           echo "Vercel deploy HTTP $http_code"
           echo "$body"
           if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
-            echo "Vercel deploy failed with HTTP $http_code"
-            exit 1
+          echo "Vercel deploy failed with HTTP $http_code"
+          exit 1
           fi
