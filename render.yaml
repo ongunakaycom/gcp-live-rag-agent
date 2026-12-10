@@ -60,6 +60,9 @@ services:
         value: info@ongunakay.com
       - key: ADMIN_NOTIFY_EMAIL
         value: info@ongunakay.com
+      # Frontend origin for verification links (set in Render dashboard).
+      - key: FRONTEND_URL
+        sync: false
       - key: VERIFICATION_TOKEN_TTL_SECONDS
         value: "900"
       - key: VERIFICATION_RESEND_COOLDOWN_SECONDS
