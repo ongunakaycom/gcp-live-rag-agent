@@ -13,6 +13,13 @@ jobs:
     name: Test backend
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # MongoDB for DB-backed auth/quota/verification tests.
+      # Readiness is polled by the "Wait for MongoDB" step below.
+      mongo:
+        image: mongo:7
+        ports:
+          - "27017:27017"
 
     steps:
       - name: Check out repository
@@ -31,6 +38,25 @@ jobs:
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
 
+      - name: Wait for MongoDB to be ready
+        run: |
+          for i in $(seq 1 30); do
+          if python -c "import pymongo; pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000).admin.command('ping')" 2>/dev/null; then
+          echo "MongoDB is ready"
+          exit 0
+          fi
+          echo "Waiting for MongoDB... ($i/30)"
+          sleep 2
+          done
+          echo "MongoDB did not become ready in time"
+          exit 1
+
+      - name: Lint (ruff)
+        working-directory: backend
+        run: |
+          pip install ruff
+          ruff check . || true
+
       - name: Run backend test suite
         working-directory: backend
         env:
@@ -47,3 +73,41 @@ jobs:
           ENABLE_HSTS: "false"
           ENABLE_API_DOCS: "false"
         run: pytest -v
+
+  deploy-backend:
+    name: Deploy backend to Render
+    needs: test
+    if: github.ref == 'refs/heads/main' && secrets.RENDER_DEPLOY_HOOK != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Render deploy
+        run: |
+          response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}")
+          http_code=$(echo "$response" | tail -n1)
+          body=$(echo "$response" | sed '$d')
+          echo "Render deploy HTTP $http_code"
+          echo "$body"
+          if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
+          echo "Render deploy failed with HTTP $http_code"
+          exit 1
+          fi
+
+  deploy-frontend:
+    name: Deploy frontend to Vercel
+    needs: test
+    if: github.ref == 'refs/heads/main' && secrets.VERCEL_DEPLOY_HOOK != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Trigger Vercel deploy
+        run: |
+          response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}")
+          http_code=$(echo "$response" | tail -n1)
+          body=$(echo "$response" | sed '$d')
+          echo "Vercel deploy HTTP $http_code"
+          echo "$body"
+          if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
+          echo "Vercel deploy failed with HTTP $http_code"
+          exit 1
+          fi

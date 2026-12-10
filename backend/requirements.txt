@@ -15,3 +15,4 @@ pymongo==4.20.2
 cryptography==50.0.2
 bcrypt==4.2.0
 PyJWT==2.10.1
+groq==1.0.0
