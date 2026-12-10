@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import AuthModal from "@/components/AuthModal";
 import ChatArea from "@/components/ChatArea";
 import Header from "@/components/Header";
@@ -210,12 +210,14 @@ export default function Home() {
           />
         </div>
       </div>
-      <AuthModal
-        open={authModalOpen}
-        initialMode={authMode}
-        onSuccess={handleAuthSuccess}
-        onClose={() => setAuthModalOpen(false)}
-      />
+      <Suspense fallback={null}>
+        <AuthModal
+          open={authModalOpen}
+          initialMode={authMode}
+          onSuccess={handleAuthSuccess}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      </Suspense>
     </main>
   );
 }
