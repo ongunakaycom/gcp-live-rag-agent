@@ -33,11 +33,15 @@ def new_client_id() -> str:
 @pytest.fixture(scope="session", autouse=True)
 def drop_test_database():
     yield
-    from pymongo import MongoClient
+    # Best-effort cleanup: never let teardown failures fail the test session.
+    try:
+        from pymongo import MongoClient
 
-    client = MongoClient(os.environ["MONGO_URI"], serverSelectionTimeoutMS=3000)
-    client.drop_database(TEST_DB_NAME)
-    client.close()
+        client = MongoClient(os.environ["MONGO_URI"], serverSelectionTimeoutMS=3000)
+        client.drop_database(TEST_DB_NAME)
+        client.close()
+    except Exception:  # noqa: BLE001 - teardown must not fail the session
+        pass
 
 
 @pytest_asyncio.fixture
@@ -63,8 +67,9 @@ async def client(monkeypatch: pytest.MonkeyPatch):
 
     async with main.app.router.lifespan_context(main.app):
         db = await main.mongo_state.get_db()
-        for name in ("quota_usage", "security_settings", "users"):
-            await db[name].delete_many({})
+        if db is not None:
+            for name in ("quota_usage", "security_settings", "users"):
+                await db[name].delete_many({})
         main.app.state.chat_burst = InMemoryBurstLimiter()
 
         transport = httpx.ASGITransport(app=main.app)

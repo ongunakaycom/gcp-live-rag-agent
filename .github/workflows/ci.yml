@@ -40,6 +40,24 @@ jobs:
         working-directory: backend
         run: pip install -r requirements.txt
 
+      - name: Wait for MongoDB to be ready
+        working-directory: backend
+        run: |
+          python -c "
+import pymongo, time, sys
+for i in range(30):
+    try:
+        client = pymongo.MongoClient('mongodb://127.0.0.1:27017', serverSelectionTimeoutMS=2000)
+        client.admin.command('ping')
+        print('MongoDB is ready')
+        sys.exit(0)
+    except Exception:
+        print(f'Waiting for MongoDB... ({i+1}/30)')
+        time.sleep(2)
+print('MongoDB did not become ready in time')
+sys.exit(1)
+"
+
       - name: Lint (ruff)
         working-directory: backend
         run: |
