@@ -118,6 +118,11 @@ class Settings:
     verification_token_ttl_seconds: int
     verification_resend_cooldown_seconds: int
 
+    # --- Gmail REST API (OAuth2 HTTPS) -------------------------------------
+    gmail_client_id: str
+    gmail_client_secret: str
+    gmail_refresh_token: str
+
     # --- Groq LLM ----------------------------------------------------------
     groq_api_key: str
     groq_api_base: str
@@ -194,6 +199,9 @@ class Settings:
             groq_api_key=_raw("GROQ_API_KEY"),
             groq_api_base=_raw("GROQ_API_BASE", DEFAULT_GROQ_API_BASE),
             groq_model=_raw("GROQ_MODEL", DEFAULT_GROQ_MODEL),
+            gmail_client_id=_raw("GMAIL_CLIENT_ID"),
+            gmail_client_secret=_raw("GMAIL_CLIENT_SECRET"),
+            gmail_refresh_token=_raw("GMAIL_REFRESH_TOKEN"),
             resend_api_key=_raw("RESEND_API_KEY"),
         )
 

@@ -1,24 +1,18 @@
-"""Transactional email service using Resend HTTPS API (Port 443) with SMTP fallback.
+"""Transactional email service using Gmail REST API (OAuth2 HTTPS) with SMTP fallback.
 
 Sends:
 1. Email verification tokens to newly registered users.
 2. New-account notifications to the site admin (info@ongunakay.com).
-
-Security & Hygiene:
-- Passwords, verification tokens, and API keys are NEVER included in emails or logs.
-- Mail dispatch is wrapped in try/except; failures are logged cleanly and never crash signup.
-- Resend HTTPS API (Port 443) is preferred because Render's free tier blocks outbound
-  SMTP ports (587/465). SMTP is kept as a fallback for local development.
 """
 
 from __future__ import annotations
 
+import base64
 import email.message
 import logging
 import os
 import smtplib
 from datetime import datetime, timezone
-from typing import Optional
 
 import requests
 
@@ -27,49 +21,85 @@ from security import redact_secrets
 
 logger = logging.getLogger("gcp-live-rag-agent.mailer")
 
-RESEND_API_URL = "https://api.resend.com/emails"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 
 
-def _send_via_resend(
+def _build_mime_message(
     *,
-    api_key: str,
     from_addr: str,
     to_email: str,
     subject: str,
     html_content: str,
     text_content: str,
+) -> email.message.EmailMessage:
+    msg = email.message.EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_addr
+    msg["To"] = to_email
+    msg.set_content(text_content)
+    msg.add_alternative(html_content, subtype="html")
+    return msg
+
+
+def _send_via_gmail_api(
+    *,
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+    msg: email.message.EmailMessage,
+    to_email: str,
+    subject: str,
 ) -> bool:
-    """Send email over HTTPS (Port 443) via Resend API — Render free-tier friendly."""
-    sender = from_addr if "<" in from_addr else f"GCP Live RAG Agent <{from_addr}>"
+    """Send email over HTTPS (Port 443) via Gmail REST API using OAuth2 Refresh Token."""
     try:
-        response = requests.post(
-            RESEND_API_URL,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "from": sender,
-                "to": [to_email],
-                "subject": subject,
-                "html": html_content,
-                "text": text_content,
+        token_resp = requests.post(
+            GOOGLE_TOKEN_URL,
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+                "grant_type": "refresh_token",
             },
             timeout=8,
         )
-        if response.status_code >= 400:
+        if token_resp.status_code >= 400:
             logger.warning(
-                "Resend API error (%s) to %s: %s",
-                response.status_code,
-                to_email,
-                redact_secrets(response.text),
+                "Gmail OAuth token refresh failed (%s): %s",
+                token_resp.status_code,
+                redact_secrets(token_resp.text),
             )
             return False
-        logger.info("Email sent via Resend to %s: %s", to_email, subject)
+
+        access_token = token_resp.json().get("access_token")
+        if not access_token:
+            logger.warning("Gmail OAuth response missing access_token")
+            return False
+
+        raw_message = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+        send_resp = requests.post(
+            GMAIL_SEND_URL,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={"raw": raw_message},
+            timeout=10,
+        )
+        if send_resp.status_code >= 400:
+            logger.warning(
+                "Gmail API send failed (%s) to %s: %s",
+                send_resp.status_code,
+                to_email,
+                redact_secrets(send_resp.text),
+            )
+            return False
+
+        logger.info("Email sent via Gmail REST API to %s: %s", to_email, subject)
         return True
     except Exception as error:  # noqa: BLE001
         logger.warning(
-            "Resend request failed to %s (%s): %s",
+            "Gmail API request error to %s (%s): %s",
             to_email,
             subject,
             redact_secrets(str(error)),
@@ -85,53 +115,46 @@ def send_email(
     text_content: str,
     settings: Settings,
 ) -> bool:
-    """Send a transactional email via Resend HTTPS API (preferred) or SMTP fallback."""
-    resend_key = (
-        getattr(settings, "resend_api_key", "") or os.getenv("RESEND_API_KEY", "")
-    ).strip()
-    if resend_key:
-        return _send_via_resend(
-            api_key=resend_key,
-            from_addr=settings.smtp_from,
+    """Send a transactional email via Gmail REST API (preferred) or SMTP fallback."""
+    msg = _build_mime_message(
+        from_addr=settings.smtp_from,
+        to_email=to_email,
+        subject=subject,
+        html_content=html_content,
+        text_content=text_content,
+    )
+
+    client_id = getattr(settings, "gmail_client_id", "") or os.getenv("GMAIL_CLIENT_ID", "").strip()
+    client_secret = getattr(settings, "gmail_client_secret", "") or os.getenv("GMAIL_CLIENT_SECRET", "").strip()
+    refresh_token = getattr(settings, "gmail_refresh_token", "") or os.getenv("GMAIL_REFRESH_TOKEN", "").strip()
+
+    if client_id and client_secret and refresh_token:
+        return _send_via_gmail_api(
+            client_id=client_id,
+            client_secret=client_secret,
+            refresh_token=refresh_token,
+            msg=msg,
             to_email=to_email,
             subject=subject,
-            html_content=html_content,
-            text_content=text_content,
         )
 
     if not settings.smtp_user or not settings.smtp_app_password:
-        logger.info(
-            "Neither RESEND_API_KEY nor SMTP credentials configured; skipping email to %s",
-            to_email,
-        )
+        logger.info("Neither Gmail API nor SMTP credentials configured; skipping email to %s", to_email)
         return False
-
-    msg = email.message.EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = settings.smtp_from
-    msg["To"] = to_email
-    msg.set_content(text_content)
-    msg.add_alternative(html_content, subtype="html")
 
     try:
         if settings.smtp_port == 465:
-            # SSL / SMTPS
-            with smtplib.SMTP_SSL(
-                settings.smtp_host, settings.smtp_port, timeout=15
-            ) as server:
+            with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10) as server:
                 server.login(settings.smtp_user, settings.smtp_app_password)
                 server.send_message(msg)
         else:
-            # STARTTLS (default port 587 or 25)
-            with smtplib.SMTP(
-                settings.smtp_host, settings.smtp_port, timeout=15
-            ) as server:
+            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
                 server.starttls()
                 server.login(settings.smtp_user, settings.smtp_app_password)
                 server.send_message(msg)
-        logger.info("Email sent successfully to %s: %s", to_email, subject)
+        logger.info("Email sent via SMTP to %s: %s", to_email, subject)
         return True
-    except Exception as error:  # noqa: BLE001 - mail failure must never crash callers
+    except Exception as error:  # noqa: BLE001
         logger.warning(
             "Failed to send email to %s (%s): %s",
             to_email,
@@ -148,9 +171,6 @@ def send_verification_email(
     settings: Settings,
 ) -> bool:
     """Send account email verification link."""
-    # The frontend hosts the verification UI on its root page (AuthModal reads
-    # the ``?token=`` query param), so the link points there rather than to a
-    # non-existent ``/verify`` route. FRONTEND_URL must be set in production.
     verify_link = f"{frontend_url.rstrip('/')}?token={verification_token}"
     subject = "Verify your email address - GCP Live RAG Agent"
     text = (
@@ -171,7 +191,7 @@ def send_verification_email(
         </div>
         <p style="font-size: 13px; color: #6b7280;">Or copy and paste this link into your browser:</p>
         <p style="font-size: 12px; color: #2563eb; word-break: break-all;">{verify_link}</p>
-        <p style="font-size: 12px; color: #9ca3af; margin-top: 30px; border-top: 1px solid #e5e7eb; pt: 15px;">This link will expire in 15 minutes. If you did not create an account, you can safely ignore this email.</p>
+        <p style="font-size: 12px; color: #9ca3af; margin-top: 30px; border-top: 1px solid #e5e7eb; padding-top: 15px;">This link will expire in 15 minutes. If you did not create an account, you can safely ignore this email.</p>
     </div>
     """
     return send_email(
