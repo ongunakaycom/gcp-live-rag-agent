@@ -42,7 +42,13 @@ from groq import Groq
 from pydantic import BaseModel, Field
 
 from activity import get_user_activity, hash_client_ip, log_activity
-from config import DEFAULT_GROQ_API_BASE, settings
+from config import (
+    DEFAULT_GROQ_ALLOWED_MODELS,
+    DEFAULT_GROQ_API_BASE,
+    DEFAULT_GROQ_FREE_TIER_MODEL,
+    DEFAULT_GROQ_MODEL,
+    settings,
+)
 from mailer import send_admin_notification, send_verification_email
 from mongo import ensure_indexes, mongo_state
 from quota import QuotaService
@@ -68,12 +74,9 @@ APP_NAME = "gcp_live_rag_agent"
 # Groq (LLM inference) - replaces Google ADK / Gemini chat
 # ---------------------------------------------------------------------------
 
-GROQ_ALLOWED_MODELS = (
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
-)
-DEFAULT_GROQ_MODEL = settings.groq_model or "llama-3.3-70b-versatile"
-GROQ_FREE_TIER_MODEL = "llama-3.1-8b-instant"
+GROQ_ALLOWED_MODELS = DEFAULT_GROQ_ALLOWED_MODELS
+DEFAULT_GROQ_MODEL = settings.groq_model or DEFAULT_GROQ_MODEL
+GROQ_FREE_TIER_MODEL = settings.groq_free_tier_model or DEFAULT_GROQ_FREE_TIER_MODEL
 
 
 def _groq_api_base(raw: str) -> str:

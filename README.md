@@ -31,7 +31,7 @@ address is verified), **transactional email via Google Workspace SMTP**, and a
 
 - **Live RAG** — every answer is grounded in a nightly-refreshed corpus of the
   official Google Cloud documentation via Firestore Vector Search (`COSINE`, top-4).
-- **Groq-powered assistant** — chat/completion runs on Groq (`llama-3.3-70b-versatile`
+- **Groq-powered assistant** — chat/completion runs on Groq (`openai/gpt-oss-20b`
   free tier, server-managed `GROQ_API_KEY`). No end-user API keys, no BYOK.
 - **Mandatory email verification** — accounts are created unverified; `/chat`
   returns `403 EMAIL_NOT_VERIFIED` until the address is confirmed via a
@@ -59,7 +59,7 @@ flowchart LR
     U -->|POST /auth/*<br/>signup, login, verify| API
     API -->|verify token| DB[(MongoDB<br/>users + quotas + tokens)]
     API -->|quota check| QL[Quota Service<br/>3/user day, 15/IP day, 150 global day]
-    API -->|chat completion| GQ[Groq API<br/>llama-3.3-70b-versatile]
+    API -->|chat completion| GQ[Groq API<br/>openai/gpt-oss-20b]
     GQ -->|system instruction + message| API
     API -->|embed query| GEM[Gemini API<br/>gemini-embedding-001]
     GEM -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]

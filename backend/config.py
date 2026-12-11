@@ -25,11 +25,14 @@ DEFAULT_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60  # 1 minute
 
 # --- Groq LLM ---
 DEFAULT_GROQ_API_BASE = "https://api.groq.com"
+# Groq retired llama-3.1-8b-instant and llama-3.3-70b-versatile from the Free
+# and Developer plans on 2026-08-16. The GPT-OSS models replace them.
 DEFAULT_GROQ_ALLOWED_MODELS = (
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
 )
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_GROQ_FREE_TIER_MODEL = "openai/gpt-oss-20b"
 
 
 class ConfigError(RuntimeError):
@@ -127,6 +130,7 @@ class Settings:
     groq_api_key: str
     groq_api_base: str
     groq_model: str
+    groq_free_tier_model: str
 
     # --- Email delivery (Resend HTTPS API preferred, SMTP fallback) -------
     resend_api_key: str
@@ -199,6 +203,7 @@ class Settings:
             groq_api_key=_raw("GROQ_API_KEY"),
             groq_api_base=_raw("GROQ_API_BASE", DEFAULT_GROQ_API_BASE),
             groq_model=_raw("GROQ_MODEL", DEFAULT_GROQ_MODEL),
+            groq_free_tier_model=_raw("GROQ_FREE_TIER_MODEL", DEFAULT_GROQ_FREE_TIER_MODEL),
             gmail_client_id=_raw("GMAIL_CLIENT_ID"),
             gmail_client_secret=_raw("GMAIL_CLIENT_SECRET"),
             gmail_refresh_token=_raw("GMAIL_REFRESH_TOKEN"),

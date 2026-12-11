@@ -28,3 +28,14 @@ def test_groq_api_base_never_doubles_openai_v1(raw: str, expected: str) -> None:
     base = main._groq_api_base(raw)
     assert base == expected
     assert not base.endswith("/openai/v1")
+
+
+def test_active_models_do_not_use_retired_llama_ids() -> None:
+    # Groq retired these from the Free/Developer plans on 2026-08-16.
+    retired = {"llama-3.1-8b-instant", "llama-3.3-70b-versatile"}
+    active = set(main.GROQ_ALLOWED_MODELS) | {
+        main.DEFAULT_GROQ_MODEL,
+        main.GROQ_FREE_TIER_MODEL,
+    }
+    assert active.isdisjoint(retired)
+    assert main.GROQ_FREE_TIER_MODEL in main.GROQ_ALLOWED_MODELS

@@ -15,8 +15,8 @@ export type ServerStatus = "waking" | "ready" | "offline";
 // Groq key; the model list reflects the Groq models the frontend may request
 // (the backend selects the free-tier model regardless).
 export const MODELS = [
-  { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile" },
-  { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant" },
+  { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B" },
+  { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B" },
 ] as const;
 
 export const DEFAULT_MODEL = MODELS[0].id;

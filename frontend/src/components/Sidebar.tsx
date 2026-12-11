@@ -60,8 +60,8 @@ export default function Sidebar({
           Model
         </span>
         <div className="mt-2 rounded-lg border border-subtle bg-canvas px-3 py-2 text-sm text-ink-secondary">
-          {MODELS.find((option) => option.id === "llama-3.3-70b-versatile")?.label ??
-            "Llama 3.3 70B Versatile"}
+          {MODELS.find((option) => option.id === "openai/gpt-oss-20b")?.label ??
+            "GPT-OSS 20B"}
           <p className="mt-1 break-words text-[11px] text-ink-passive">
             Free mode uses the server Groq key; model is chosen by the backend.
           </p>

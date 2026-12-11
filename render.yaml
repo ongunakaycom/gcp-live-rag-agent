@@ -31,6 +31,15 @@ services:
         generateValue: true
       - key: GROQ_API_KEY
         sync: false
+      # Bare origin: the groq SDK appends /openai/v1 itself.
+      - key: GROQ_API_BASE
+        value: https://api.groq.com
+      # Groq retired the Llama 3.x models from Free/Developer plans on
+      # 2026-08-16; GPT-OSS is the supported replacement.
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_FREE_TIER_MODEL
+        value: openai/gpt-oss-20b
       # Gemini key for the isolated RAG query-embedding path only.
       - key: GEMINI_API_KEY
         sync: false
