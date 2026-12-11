@@ -24,7 +24,7 @@ DEFAULT_VERIFICATION_TOKEN_TTL_SECONDS = 15 * 60  # 15 minutes
 DEFAULT_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60  # 1 minute
 
 # --- Groq LLM ---
-DEFAULT_GROQ_API_BASE = "https://api.groq.com/openai/v1"
+DEFAULT_GROQ_API_BASE = "https://api.groq.com"
 DEFAULT_GROQ_ALLOWED_MODELS = (
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",

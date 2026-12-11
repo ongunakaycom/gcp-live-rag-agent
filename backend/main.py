@@ -75,6 +75,17 @@ GROQ_ALLOWED_MODELS = (
 DEFAULT_GROQ_MODEL = settings.groq_model or "llama-3.3-70b-versatile"
 GROQ_FREE_TIER_MODEL = "llama-3.1-8b-instant"
 
+
+def _groq_api_base(raw: str) -> str:
+    """Return a Groq-compatible base URL ending in ``/openai/v1``.
+
+    ``DEFAULT_GROQ_API_BASE`` is the bare ``https://api.groq.com``; the
+    ``/openai/v1`` path is appended here only when the configured address does
+    not already end with it, so custom endpoints are respected as-is.
+    """
+    base = (raw or DEFAULT_GROQ_API_BASE).rstrip("/")
+    return base if base.endswith("/openai/v1") else f"{base}/openai/v1"
+
 # System instruction for the Groq-powered assistant.
 SYSTEM_INSTRUCTION = """\
 You are the GCP & Kubernetes Live RAG Assistant, an expert Google Cloud and
@@ -103,7 +114,7 @@ async def _run_agent(message: str, api_key: str, model_id: str) -> str:
     """
 
     def _sync_call() -> str:
-        client = Groq(api_key=api_key, base_url=settings.groq_api_base)
+        client = Groq(api_key=api_key, base_url=_groq_api_base(settings.groq_api_base))
         completion = client.chat.completions.create(
             model=model_id,
             messages=[
