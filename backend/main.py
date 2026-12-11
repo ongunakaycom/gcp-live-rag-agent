@@ -42,7 +42,7 @@ from groq import Groq
 from pydantic import BaseModel, Field
 
 from activity import get_user_activity, hash_client_ip, log_activity
-from config import settings
+from config import DEFAULT_GROQ_API_BASE, settings
 from mailer import send_admin_notification, send_verification_email
 from mongo import ensure_indexes, mongo_state
 from quota import QuotaService
@@ -77,14 +77,18 @@ GROQ_FREE_TIER_MODEL = "llama-3.1-8b-instant"
 
 
 def _groq_api_base(raw: str) -> str:
-    """Return a Groq-compatible base URL ending in ``/openai/v1``.
+    """Return a clean origin URL for the official Groq Python SDK.
 
-    ``DEFAULT_GROQ_API_BASE`` is the bare ``https://api.groq.com``; the
-    ``/openai/v1`` path is appended here only when the configured address does
-    not already end with it, so custom endpoints are respected as-is.
+    The ``groq`` SDK already requests ``/openai/v1/chat/completions`` relative
+    to ``base_url``, so passing a base URL that ends in ``/openai/v1`` produces
+    ``/openai/v1/openai/v1/chat/completions`` and a 404. Strip the suffix here
+    so both the bare ``https://api.groq.com`` and the legacy OpenAI-style
+    ``https://api.groq.com/openai/v1`` (used by the ``openai`` SDK) are accepted.
     """
-    base = (raw or DEFAULT_GROQ_API_BASE).rstrip("/")
-    return base if base.endswith("/openai/v1") else f"{base}/openai/v1"
+    base = (raw or DEFAULT_GROQ_API_BASE).strip().rstrip("/")
+    if base.endswith("/openai/v1"):
+        base = base[: -len("/openai/v1")]
+    return base.rstrip("/") or DEFAULT_GROQ_API_BASE
 
 # System instruction for the Groq-powered assistant.
 SYSTEM_INSTRUCTION = """\
