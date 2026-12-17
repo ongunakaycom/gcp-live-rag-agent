@@ -1,18 +1,18 @@
 # Runtime versions verified together (pip check clean) on Python 3.11/3.13.
 # google-genai is used only for the isolated RAG embedding path
 # (gemini-embedding-001); chat/completion is served by Groq.
-fastapi==0.165.0
-uvicorn[standard]==0.56.0
+fastapi==0.168.1
+uvicorn[standard]==0.57.0
 pydantic==2.14.4
 google-genai==1.75.0
 firebase-admin==7.8.0
 google-cloud-firestore==2.34.3
-requests==2.32.5
-beautifulsoup4==4.12.3
+requests==2.34.2
+beautifulsoup4==4.15.0
 markdownify==1.2.4
 python-dotenv==1.2.4
-pymongo==4.20.2
+pymongo==4.20.3
 cryptography==50.0.2
 bcrypt==5.1.0
-PyJWT==2.10.1
+PyJWT==2.15.1
 groq==1.7.0
