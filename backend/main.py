@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import requests
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -37,6 +38,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.oauth2 import id_token
 from groq import Groq
 from pydantic import BaseModel, Field
 
@@ -54,6 +56,7 @@ from quota import QuotaService
 from security import (
     USERS_COLLECTION,
     IdentityService,
+    InMemoryBurstLimiter,
     SecurityMiddleware,
     create_access_token,
     decode_access_token,
@@ -164,6 +167,9 @@ app = FastAPI(
 
 app.add_middleware(SecurityMiddleware, settings=settings)
 
+# Per-process burst limiter for auth endpoints (applies to POST /auth/google).
+app.state.auth_burst = InMemoryBurstLimiter()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -255,6 +261,10 @@ class VerifyRequest(BaseModel):
 
 class ResendVerificationRequest(BaseModel):
     email: str = Field(..., min_length=1, max_length=255)
+
+
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(..., min_length=1, description="Google ID token (credential) from Google Sign-In.")
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +406,11 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
     user_agent = request.headers.get("user-agent")
 
     doc = await db[USERS_COLLECTION].find_one({"email": payload.email.strip().lower()})
-    if doc is None or not verify_password(payload.password, doc["password_hash"]):
+    password_hash = doc.get("password_hash") if doc else None
+    # A Google-only account has ``password_hash=None``. Password login for such
+    # accounts must be rejected generically (401) without calling bcrypt on
+    # None (which would raise TypeError / 500).
+    if doc is None or not password_hash or not verify_password(payload.password, password_hash):
         await log_activity(
             mongo_state.get_db,
             action="login_failed",
@@ -406,7 +420,7 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
             user_agent=user_agent,
             details={"reason": "invalid_credentials"},
         )
-        raise HTTPException(status_code=400, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
 
     if not doc.get("email_verified", False):
         await log_activity(
