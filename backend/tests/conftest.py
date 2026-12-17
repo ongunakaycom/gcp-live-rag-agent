@@ -24,6 +24,7 @@ os.environ.setdefault("ALLOWED_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("TRUST_PROXY_HEADERS", "false")
 os.environ.setdefault("ENABLE_HSTS", "false")
 os.environ.setdefault("ENABLE_API_DOCS", "false")
+os.environ["GOOGLE_CLIENT_ID"] = "test-google-client-id.apps.googleusercontent.com"
 
 
 def new_client_id() -> str:
@@ -40,7 +41,7 @@ def drop_test_database():
         client = MongoClient(os.environ["MONGO_URI"], serverSelectionTimeoutMS=3000)
         client.drop_database(TEST_DB_NAME)
         client.close()
-    except Exception:  # noqa: BLE001 - teardown must not fail the session
+    except Exception:  # noqa: BLE001, S110 - teardown must not fail the session
         pass
 
 

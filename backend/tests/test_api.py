@@ -432,3 +432,175 @@ async def test_unauthenticated_chat_is_rejected(client):
     )
     assert response.status_code == 401
     assert response.json()["detail"] == "Authentication required"
+
+
+# ---------------------------------------------------------------------------
+# Google Sign-In (POST /auth/google)
+# ---------------------------------------------------------------------------
+
+GOOGLE_SUB = "1122334455"
+GOOGLE_EMAIL = "google.user@example.com"
+
+
+def _fake_idinfo(
+    sub: str = GOOGLE_SUB,
+    email: str = GOOGLE_EMAIL,
+    verified: bool = True,
+    iss: str = "accounts.google.com",
+) -> dict:
+    return {"sub": sub, "email": email, "email_verified": verified, "iss": iss}
+
+
+def _fake_verify_oauth2_token(credential: str, request, audience=None) -> dict:
+    """Stand-in for ``google.oauth2.id_token.verify_oauth2_token`` (called sync)."""
+    return _fake_idinfo()
+
+
+async def _insert_user(
+    db,
+    email: str,
+    google_sub: str | None = None,
+    password_hash=None,
+    verified: bool = False,
+    provider: str = "email",
+) -> str:
+    from security import USERS_COLLECTION
+
+    doc = {
+        "email": email,
+        "auth_provider": provider,
+        "password_hash": password_hash,
+        "email_verified": verified,
+        "created_at": datetime.now(UTC),
+    }
+    if google_sub is not None:
+        doc["google_sub"] = google_sub
+    if not verified:
+        doc["verification_token_hash"] = "some-token-hash"
+        doc["verification_token_expires_at"] = datetime.now(UTC) + timedelta(days=1)
+    result = await db[USERS_COLLECTION].insert_one(doc)
+    return str(result.inserted_id)
+
+
+async def test_google_signup_creates_new_verified_user(client, monkeypatch):
+    """Brand-new Google user -> created with email_verified=True, valid JWT,
+    no verification email required."""
+    monkeypatch.setattr("main.id_token.verify_oauth2_token", _fake_verify_oauth2_token)
+    resp = await client.post("/auth/google", json={"credential": "fake.credential"})
+    assert resp.status_code == 200, resp.text
+    assert "access_token" in resp.json()
+
+    import main
+    from security import USERS_COLLECTION
+
+    db = await main.mongo_state.get_db()
+    user = await db[USERS_COLLECTION].find_one({"email": GOOGLE_EMAIL})
+    assert user is not None
+    assert user["google_sub"] == GOOGLE_SUB
+    assert user["auth_provider"] == "google"
+    assert user["password_hash"] is None
+    assert user["email_verified"] is True
+
+
+async def test_google_login_existing_google_sub(client, monkeypatch):
+    """Existing Google-linked account -> logs in again, stays verified, no
+    password_hash added."""
+    monkeypatch.setattr("main.id_token.verify_oauth2_token", _fake_verify_oauth2_token)
+    import main
+    from security import USERS_COLLECTION
+
+    db = await main.mongo_state.get_db()
+    await _insert_user(db, GOOGLE_EMAIL, google_sub=GOOGLE_SUB, verified=True, provider="google")
+
+    resp1 = await client.post("/auth/google", json={"credential": "fake.credential"})
+    assert resp1.status_code == 200, resp1.text
+    resp2 = await client.post("/auth/google", json={"credential": "fake.credential"})
+    assert resp2.status_code == 200, resp2.text
+
+    user = await db[USERS_COLLECTION].find_one({"email": GOOGLE_EMAIL})
+    assert user["password_hash"] is None
+    assert user["email_verified"] is True
+
+
+async def test_google_links_existing_email_account(client, monkeypatch):
+    """Existing unverified email/password user -> upgraded to verified,
+    google_sub linked, password_hash kept, pending verification tokens cleared."""
+    monkeypatch.setattr("main.id_token.verify_oauth2_token", _fake_verify_oauth2_token)
+    import main
+    from security import USERS_COLLECTION, hash_password
+
+    db = await main.mongo_state.get_db()
+    await _insert_user(db, GOOGLE_EMAIL, password_hash=hash_password("password123"), verified=False)
+
+    resp = await client.post("/auth/google", json={"credential": "fake.credential"})
+    assert resp.status_code == 200, resp.text
+    assert "access_token" in resp.json()
+
+    user = await db[USERS_COLLECTION].find_one({"email": GOOGLE_EMAIL})
+    assert user["google_sub"] == GOOGLE_SUB
+    assert user["email_verified"] is True
+    assert user["password_hash"] is not None
+    assert user.get("verification_token_hash") is None
+    assert user.get("verification_token_expires_at") is None
+
+
+async def test_google_email_not_verified(client, monkeypatch):
+    """Google account with email_verified=False -> 403 GOOGLE_EMAIL_NOT_VERIFIED."""
+
+    def unverified(credential: str, request, audience=None) -> dict:
+        return _fake_idinfo(verified=False)
+
+    monkeypatch.setattr("main.id_token.verify_oauth2_token", unverified)
+    resp = await client.post("/auth/google", json={"credential": "fake.credential"})
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == "GOOGLE_EMAIL_NOT_VERIFIED"
+
+
+async def test_google_invalid_token(client, monkeypatch):
+    """Invalid/malformed token -> 401 Invalid Google credential."""
+
+    def boom(credential: str, request, audience=None) -> dict:
+        raise ValueError("bad token")
+
+    monkeypatch.setattr("main.id_token.verify_oauth2_token", boom)
+    resp = await client.post("/auth/google", json={"credential": "definitely-not-a-token"})
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid Google credential"
+
+
+async def test_google_not_configured_returns_503(client, monkeypatch):
+    """Missing GOOGLE_CLIENT_ID -> 503 GOOGLE_AUTH_NOT_CONFIGURED."""
+    import main
+
+    monkeypatch.setattr(
+        "main.settings",
+        replace(main.settings, google_client_id=""),
+    )
+    resp = await client.post("/auth/google", json={"credential": "fake.credential"})
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "GOOGLE_AUTH_NOT_CONFIGURED"
+
+
+async def test_login_rejects_password_hash_none(client):
+    """Google-only account (password_hash is None) calling /auth/login -> clean
+    401 without a TypeError from bcrypt."""
+    import main
+    from security import USERS_COLLECTION
+
+    db = await main.mongo_state.get_db()
+    await db[USERS_COLLECTION].insert_one(
+        {
+            "email": GOOGLE_EMAIL,
+            "google_sub": GOOGLE_SUB,
+            "auth_provider": "google",
+            "password_hash": None,
+            "email_verified": True,
+            "created_at": datetime.now(UTC),
+        }
+    )
+
+    resp = await client.post(
+        "/auth/login", json={"email": GOOGLE_EMAIL, "password": "anything"}
+    )
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Invalid credentials"

@@ -60,7 +60,7 @@ jobs:
         working-directory: backend
         run: |
           pip install ruff
-          ruff check . || true
+          ruff check .
 
       - name: Run backend test suite
         working-directory: backend
@@ -111,65 +111,3 @@ jobs:
         run: npm run build
         env:
           NEXT_PUBLIC_API_URL: http://localhost:8000
-
-  deploy-backend:
-    name: Deploy backend to Render
-    needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # Environment protection: deployment branch policy restricted to `main`
-    # (configured on the backend-production GitHub Environment).
-    environment: backend-production
-    permissions:
-      # Least privilege: only read checkout contents. Deploys are triggered via
-      # the RENDER_DEPLOY_HOOK repo secret (webhook URL), not cloud IAM, so
-      # OIDC/id-token is not applicable for Render/Vercel webhook deploys.
-      contents: read
-    steps:
-      - name: Trigger Render deploy
-        run: |
-          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
-            echo "ERROR: RENDER_DEPLOY_HOOK secret is not set; refusing to silently skip deploy." >&2
-            exit 1
-          fi
-          response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}")
-          http_code=$(echo "$response" | tail -n1)
-          body=$(echo "$response" | sed '$d')
-          echo "Render deploy HTTP $http_code"
-          echo "$body"
-          if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
-            echo "Render deploy failed with HTTP $http_code"
-            exit 1
-          fi
-
-  deploy-frontend:
-    name: Deploy frontend to Vercel
-    needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    # Environment protection: deployment branch policy restricted to `main`
-    # (configured on the frontend-production GitHub Environment).
-    environment: frontend-production
-    permissions:
-      # Least privilege: only read checkout contents. Deploys are triggered via
-      # the VERCEL_DEPLOY_HOOK repo secret (webhook URL), not cloud IAM, so
-      # OIDC/id-token is not applicable for Render/Vercel webhook deploys.
-      contents: read
-    steps:
-      - name: Trigger Vercel deploy
-        run: |
-          if [ -z "${{ secrets.VERCEL_DEPLOY_HOOK }}" ]; then
-            echo "ERROR: VERCEL_DEPLOY_HOOK secret is not set; refusing to silently skip deploy." >&2
-            exit 1
-          fi
-          response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}")
-          http_code=$(echo "$response" | tail -n1)
-          body=$(echo "$response" | sed '$d')
-          echo "Vercel deploy HTTP $http_code"
-          echo "$body"
-          if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
-            echo "Vercel deploy failed with HTTP $http_code"
-            exit 1
-          fi

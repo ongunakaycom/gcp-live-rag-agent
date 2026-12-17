@@ -45,6 +45,12 @@ address is verified), **transactional email via Google Workspace SMTP**, and a
   (`info@ongunakay.com` by default) on every signup.
 - **Free tier quotas** — 3 queries/day per browser id, IP-shielded, 150/day
   global, enforced server-side with quota refund on agent failure.
+- **Google Sign-In** — `POST /auth/google` verifies a Google ID token
+  (`google-auth`), links or creates a verified account (`google_sub`),
+  and issues a JWT. Google OIDC tokens arrive with `email_verified=true`,
+  so Google accounts sign in immediately without SMTP verification. The
+  frontend renders a "Continue with Google" button when
+  `NEXT_PUBLIC_GOOGLE_CLIENT_ID` is set.
 - **Self-updating knowledge base** — a GitHub Action re-crawls, re-embeds and
   upserts changed documentation pages into Firestore every Sunday night.
 - **Developer-grade UI** — dark, Linear/Vercel-style chat with Markdown, syntax
@@ -137,7 +143,7 @@ hashes.
 cd backend
 python -m venv .venv && source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp ../.env.example .env  # fill in GROQ_API_KEY, SMTP credentials, Firebase credentials
+cp ../.env.example .env  # fill in GROQ_API_KEY, GOOGLE_CLIENT_ID, SMTP credentials, Firebase credentials
 uvicorn main:app --reload --port 8000
 ```
 
@@ -153,12 +159,14 @@ failures are logged and never crash the request.
 ```bash
 cd frontend
 npm install
-cp ../.env.example .env.local  # set NEXT_PUBLIC_API_URL=http://localhost:8000
+cp ../.env.example .env.local  # set NEXT_PUBLIC_API_URL=http://localhost:8000 and NEXT_PUBLIC_GOOGLE_CLIENT_ID
 npm run dev
 ```
 
 Open http://localhost:3000. Sign up, then click the verification link in your
-inbox (or use the "Resend verification email" action) before chatting.
+inbox (or use the "Resend verification email" action) before chatting. If
+`NEXT_PUBLIC_GOOGLE_CLIENT_ID` is set, a "Continue with Google" button appears
+on Log In and Sign Up.
 
 ### Docker (backend)
 
@@ -182,8 +190,10 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 2. Root directory `backend`, runtime **Docker** (uses `backend/Dockerfile`).
 3. Environment variables (set in the Render dashboard — see `render.yaml`):
    `GROQ_API_KEY`, `GEMINI_API_KEY`, `FIREBASE_CREDENTIALS_JSON`,
-   `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`, `SMTP_USER`, `SMTP_APP_PASSWORD`,
-   `SMTP_FROM`, `ADMIN_NOTIFY_EMAIL`, `ALLOWED_ORIGINS`.
+   `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`, `GOOGLE_CLIENT_ID`,
+   `ALLOWED_ORIGINS=https://frontend-cyan-two-33.vercel.app`,
+   `FRONTEND_URL=https://frontend-cyan-two-33.vercel.app`,
+   `SMTP_USER`, `SMTP_APP_PASSWORD`, `SMTP_FROM`, `ADMIN_NOTIFY_EMAIL`.
 4. Deploy. The free tier sleeps after inactivity — the frontend pings
    `/health` on load to wake it and shows a "Waking up server..." indicator.
 
@@ -191,7 +201,9 @@ GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/
 
 1. Import the repository into Vercel, root directory `frontend`.
 2. Framework preset **Next.js** (defaults are used).
-3. Environment variable: `NEXT_PUBLIC_API_URL=https://gcp-live-rag-backend.onrender.com`.
+3. Environment variables: `NEXT_PUBLIC_API_URL=https://gcp-live-rag-backend.onrender.com`
+   and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` (from the Google Cloud Console; enables the
+   "Continue with Google" button).
 4. Deploy.
 
 ### CI / GitHub Actions
@@ -211,7 +223,8 @@ Add repository secret `FIREBASE_CREDENTIALS_JSON` for the
 | `GET`  | `/health`                   | Readiness probe: MongoDB + quota status                           |
 | `GET`  | `/quota`                    | Remaining free daily quota for `x-client-id`                      |
 | `POST` | `/auth/signup`              | Register (unverified); sends verification email                   |
-| `POST` | `/auth/login`               | `403 EMAIL_NOT_VERIFIED` if not verified                          |
+| `POST` | `/auth/login`               | `403 EMAIL_NOT_VERIFIED` if not verified; `401` for Google-only (password-less) accounts |
+| `POST` | `/auth/google`              | Sign in / link with a Google ID token (`{ "credential": "..." }`); returns JWT or `503 GOOGLE_AUTH_NOT_CONFIGURED` |
 | `GET`  | `/auth/verify?token=...`    | Single-use, time-limited email verification                       |
 | `POST` | `/auth/resend-verification` | Resend verification email (rate limited)                          |
 | `GET`  | `/auth/me`                  | Current user (`email_verified` flag)                              |
