@@ -454,6 +454,162 @@ async def login(payload: LoginRequest, request: Request) -> AuthResponse:
     return AuthResponse(access_token=token, token_type="bearer")
 
 
+@app.post("/auth/google", response_model=AuthResponse)
+async def google_login(
+    payload: GoogleLoginRequest,
+    request: Request,
+) -> AuthResponse:
+    """Sign in or link an account using a Google ID token (Google Sign-In).
+
+    Verifies the ID token with ``google.oauth2.id_token.verify_oauth2_token``,
+    then:
+      1. logs in an existing account linked by ``google_sub``;
+      2. links ``google_sub`` to an existing email/password account;
+      3. creates a new Google-only account (verified, no password, no
+         verification email).
+
+    Returns ``503 GOOGLE_AUTH_NOT_CONFIGURED`` when ``GOOGLE_CLIENT_ID`` is
+    unset.
+    """
+    if not settings.google_client_id:
+        raise HTTPException(status_code=503, detail="GOOGLE_AUTH_NOT_CONFIGURED")
+
+    db = await mongo_state.get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail="MongoDB unavailable")
+
+    ip = get_client_ip(request, settings)
+    ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
+    user_agent = request.headers.get("user-agent")
+
+    # Auth rate limit (per client IP) to protect the ID-token verification path.
+    auth_burst = getattr(request.app.state, "auth_burst", None)
+    if auth_burst is not None:
+        allowed, retry_after = await auth_burst.allow(
+            f"auth:google:{ip_hash}",
+            settings.chat_burst_limit,
+            settings.chat_burst_window_seconds,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="RATE_LIMITED",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    # Verify the Google ID token (audience = GOOGLE_CLIENT_ID).
+    try:
+        idinfo = id_token.verify_oauth2_token(
+            payload.credential, requests.Request(), settings.google_client_id
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Google ID token verification failed: %s", redact_secrets(str(error)))
+        raise HTTPException(status_code=401, detail="Invalid Google credential")
+
+    if idinfo.get("iss") not in {"accounts.google.com", "https://accounts.google.com"}:
+        raise HTTPException(status_code=401, detail="Invalid Google credential")
+
+    if idinfo.get("email_verified") is not True:
+        raise HTTPException(status_code=403, detail="GOOGLE_EMAIL_NOT_VERIFIED")
+
+    google_sub = str(idinfo["sub"])
+    email = (idinfo.get("email") or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Invalid Google credential")
+
+    now = datetime.now(UTC)
+
+    def _issue_token(user_id: str, user_email: str) -> AuthResponse:
+        token = create_access_token(
+            data={"sub": user_id, "email": user_email, "email_verified": True},
+            settings=settings,
+        )
+        return AuthResponse(access_token=token, token_type="bearer")
+
+    # 1. Existing Google-linked account: log in (ensure email_verified=True).
+    user = await db[USERS_COLLECTION].find_one({"google_sub": google_sub})
+    if user is not None:
+        if not user.get("email_verified", False):
+            await db[USERS_COLLECTION].update_one(
+                {"_id": user["_id"]}, {"$set": {"email_verified": True}}
+            )
+        user_email = user.get("email") or email
+        await log_activity(
+            mongo_state.get_db,
+            action="google_login",
+            user_id=str(user["_id"]),
+            email=user_email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+        )
+        return _issue_token(str(user["_id"]), user_email)
+
+    # 2. Existing email/password account: link google_sub, mark verified,
+    #    clear pending verification tokens, keep password_hash.
+    user = await db[USERS_COLLECTION].find_one({"email": email})
+    if user is not None:
+        await db[USERS_COLLECTION].update_one(
+            {"_id": user["_id"]},
+            {
+                "$set": {"google_sub": google_sub, "email_verified": True},
+                "$unset": {
+                    "verification_token_hash": "",
+                    "verification_token_expires_at": "",
+                    "verification_last_sent_at": "",
+                },
+            },
+        )
+        user_email = user.get("email") or email
+        await log_activity(
+            mongo_state.get_db,
+            action="google_linked",
+            user_id=str(user["_id"]),
+            email=user_email,
+            ip_hash=ip_hash,
+            user_agent=user_agent,
+            details={
+                "provider": "google",
+                "password_hash_kept": bool(user.get("password_hash")),
+            },
+        )
+        return _issue_token(str(user["_id"]), user_email)
+
+    # 3. New Google-only user: verified, no password, no verification email.
+    result = await db[USERS_COLLECTION].insert_one(
+        {
+            "email": email,
+            "google_sub": google_sub,
+            "auth_provider": "google",
+            "password_hash": None,
+            "email_verified": True,
+            "created_at": now,
+        }
+    )
+    user_id = str(result.inserted_id)
+
+    # Masked admin notification: SMTP errors must never break the login flow.
+    try:
+        send_admin_notification(
+            new_user_email=email,
+            user_id=user_id,
+            created_at=now,
+            settings=settings,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Google signup admin notification failed: %s", redact_secrets(str(error)))
+
+    await log_activity(
+        mongo_state.get_db,
+        action="google_signup",
+        user_id=user_id,
+        email=email,
+        ip_hash=ip_hash,
+        user_agent=user_agent,
+    )
+
+    return _issue_token(user_id, email)
+
+
 @app.get("/auth/verify")
 async def verify_email(token: str, request: Request) -> dict:
     """Verify an email address using a single-use, time-limited token."""

@@ -133,6 +133,9 @@ class Settings:
     # --- Email delivery (Resend HTTPS API preferred, SMTP fallback) -------
     resend_api_key: str
 
+    # --- Google Sign-In (OIDC) -----------------------------------------------
+    google_client_id: str
+
     # --- HTTP / security ---------------------------------------------------
     allowed_origins: list[str]
     trust_proxy_headers: bool
@@ -215,6 +218,7 @@ class Settings:
             gmail_client_secret=_raw("GMAIL_CLIENT_SECRET"),
             gmail_refresh_token=_raw("GMAIL_REFRESH_TOKEN"),
             resend_api_key=_raw("RESEND_API_KEY"),
+            google_client_id=_raw("GOOGLE_CLIENT_ID"),
         )
 
 
