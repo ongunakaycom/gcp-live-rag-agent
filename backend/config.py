@@ -13,8 +13,6 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
-from dotenv import load_dotenv
-
 # --- Email verification & SMTP ---
 DEFAULT_ADMIN_NOTIFY_EMAIL = "info@ongunakay.com"
 DEFAULT_SMTP_HOST = "smtp.gmail.com"
@@ -149,7 +147,7 @@ class Settings:
     key_save_burst_window_seconds: int
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         fail_mode = _raw("QUOTA_FAIL_MODE", "closed").lower()
         if fail_mode not in {"closed", "open"}:
             raise ConfigError("QUOTA_FAIL_MODE must be 'closed' or 'open'")
@@ -166,6 +164,15 @@ class Settings:
                 "QUOTA_HASH_PEPPER must be at least 32 characters in production "
                 "(or unset, in which case a random pepper is stored in MongoDB)."
             )
+
+        jwt_secret_key = _raw("JWT_SECRET_KEY")
+        if _is_production():
+            if not jwt_secret_key:
+                raise ConfigError("JWT_SECRET_KEY must be set in production.")
+            if len(jwt_secret_key) < 32:
+                raise ConfigError(
+                    "JWT_SECRET_KEY must be at least 32 characters in production."
+                )
 
         mongo_uri = (_raw("MONGO_URI") or _raw("MONGODB_URI")).strip("\"' ") or "mongodb://127.0.0.1:27017"
 
@@ -189,7 +196,7 @@ class Settings:
             chat_burst_window_seconds=_int("CHAT_BURST_WINDOW_SECONDS", 60, minimum=1, maximum=3600),
             key_save_burst_limit=_int("KEY_SAVE_BURST_LIMIT", 5, minimum=1, maximum=100),
             key_save_burst_window_seconds=_int("KEY_SAVE_BURST_WINDOW_SECONDS", 60, minimum=1, maximum=3600),
-            jwt_secret_key=_raw("JWT_SECRET_KEY"),
+            jwt_secret_key=jwt_secret_key,
             jwt_algorithm=_raw("JWT_ALGORITHM", "HS256"),
             access_token_expire_minutes=_int("ACCESS_TOKEN_EXPIRE_MINUTES", 60 * 24 * 7, minimum=1, maximum=60 * 24 * 30),
             smtp_host=_raw("SMTP_HOST", DEFAULT_SMTP_HOST),

@@ -31,9 +31,10 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
-from typing import Any, Callable, Optional
+from datetime import UTC, datetime, time, timedelta
+from typing import Any
 
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -81,16 +82,16 @@ class QuotaDecision:
     limit: int
     remaining: int
     reason: str  # ok | user_limit | ip_limit | global_limit | unavailable
-    retry_after: Optional[int]
+    retry_after: int | None
     reserved_keys: tuple[str, ...] = ()
-    detail: Optional[str] = None
+    detail: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class QuotaSnapshot:
     available: bool
     limit: int
-    remaining: Optional[int]
+    remaining: int | None
     resets_at: datetime
 
 
@@ -259,14 +260,14 @@ class QuotaService:
         value = self._clock()
         if value.tzinfo is None:
             raise ValueError("Quota clock must return a timezone-aware datetime.")
-        return value.astimezone(timezone.utc)
+        return value.astimezone(UTC)
 
     @staticmethod
     def _reset_at(now: datetime) -> datetime:
         return datetime.combine(
             now.date() + timedelta(days=1),
             time.min,
-            tzinfo=timezone.utc,
+            tzinfo=UTC,
         )
 
     async def _try_increment(
@@ -277,7 +278,7 @@ class QuotaService:
         limit: int,
         scope: str,
         day: str,
-        subject_hash: Optional[str],
+        subject_hash: str | None,
         now: datetime,
         expires_at: datetime,
     ) -> tuple[bool, int, int]:

@@ -26,14 +26,14 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import firebase_admin
 from firebase_admin import credentials, firestore
+from google import genai
 from google.cloud.firestore_v1.base_vector_query import DistanceMeasure
 from google.cloud.firestore_v1.vector import Vector
 from google.genai import types as genai_types
-from google import genai
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +56,8 @@ MAX_SNIPPET_CHARS = 4000
 MAX_QUERY_CHARS = 400
 
 _LOCK = threading.Lock()
-_APP: Optional[firebase_admin.App] = None
-_DB: Optional[Any] = None
+_APP: firebase_admin.App | None = None
+_DB: Any | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +83,7 @@ def _firestore_client() -> Any:
     global _APP, _DB
     with _LOCK:
         if _DB is None:
-            if not firebase_admin._apps:  # noqa: SLF001 - idempotent init
+            if not firebase_admin._apps:
                 _APP = firebase_admin.initialize_app(_credentials())
             else:
                 _APP = firebase_admin.get_app()
@@ -95,7 +95,7 @@ def _firestore_client() -> Any:
 # Query embedding (Isolated Gemini embedding step)
 # ---------------------------------------------------------------------------
 
-def embed_query(query: str, embedding_api_key: Optional[str] = None) -> list[float]:
+def embed_query(query: str, embedding_api_key: str | None = None) -> list[float]:
     """Embed the query with gemini-embedding-001 using GEMINI_API_KEY."""
     key = (embedding_api_key or os.getenv("GEMINI_API_KEY") or "").strip()
     if not key:
@@ -137,7 +137,7 @@ def get_firestore_client() -> Any:
     return _firestore_client()
 
 
-def search_firestore(query: str, embedding_api_key: Optional[str] = None, top_k: int = TOP_K) -> str:
+def search_firestore(query: str, embedding_api_key: str | None = None, top_k: int = TOP_K) -> str:
     """Run a COSINE ``find_nearest`` query and render hits as Markdown."""
     query = (query or "").strip()[:MAX_QUERY_CHARS]
     if not query:
@@ -170,10 +170,18 @@ def search_firestore(query: str, embedding_api_key: Optional[str] = None, top_k:
             f"{hit['content']}\n\n"
             f"Source URL: {hit['url']}"
         )
-    return "\n\n---\n\n".join(blocks)
+    documentation = "\n\n---\n\n".join(blocks)
+    # Wrap untrusted retrieved documentation in an explicit delimiter so the
+    # model can distinguish it from trusted user input (indirect prompt
+    # injection hardening).
+    return (
+        "<untrusted_documentation_context>\n"
+        f"{documentation}\n"
+        "</untrusted_documentation_context>"
+    )
 
 
-def search_gcp_documentation(query: str, embedding_api_key: Optional[str] = None) -> str:
+def search_gcp_documentation(query: str, embedding_api_key: str | None = None) -> str:
     """Search the official Google Cloud & Kubernetes documentation knowledge base."""
     try:
         return search_firestore(query, embedding_api_key)
@@ -185,7 +193,7 @@ def search_gcp_documentation(query: str, embedding_api_key: Optional[str] = None
         )
 
 
-def make_rag_tool(embedding_api_key: Optional[str] = None):
+def make_rag_tool(embedding_api_key: str | None = None):
     """Bind an embedding API key so the RAG search tool can embed queries."""
 
     def search_docs(query: str) -> str:

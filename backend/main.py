@@ -30,10 +30,9 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-import bcrypt
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -53,9 +52,9 @@ from mailer import send_admin_notification, send_verification_email
 from mongo import ensure_indexes, mongo_state
 from quota import QuotaService
 from security import (
-    SecurityMiddleware,
-    IdentityService,
     USERS_COLLECTION,
+    IdentityService,
+    SecurityMiddleware,
     create_access_token,
     decode_access_token,
     get_client_ip,
@@ -89,8 +88,7 @@ def _groq_api_base(raw: str) -> str:
     ``https://api.groq.com/openai/v1`` (used by the ``openai`` SDK) are accepted.
     """
     base = (raw or DEFAULT_GROQ_API_BASE).strip().rstrip("/")
-    if base.endswith("/openai/v1"):
-        base = base[: -len("/openai/v1")]
+    base = base.removesuffix("/openai/v1")
     return base.rstrip("/") or DEFAULT_GROQ_API_BASE
 
 # System instruction for the Groq-powered assistant.
@@ -184,8 +182,8 @@ oauth2_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(oauth2_scheme),
-) -> Optional[dict]:
+    credentials: HTTPAuthorizationCredentials | None = Depends(oauth2_scheme),
+) -> dict | None:
     if not credentials:
         return None
     token = credentials.credentials
@@ -201,7 +199,7 @@ async def get_current_user(
 
 
 async def require_verified_user(
-    current_user: Optional[dict] = Depends(get_current_user),
+    current_user: dict | None = Depends(get_current_user),
 ) -> dict:
     """Return current user only if authenticated AND email-verified.
 
@@ -227,7 +225,7 @@ class ChatResponse(BaseModel):
     reply: str
     mode: str = "free"
     model: str
-    remaining_free_queries: Optional[int] = None
+    remaining_free_queries: int | None = None
 
 
 class SignupRequest(BaseModel):
@@ -318,7 +316,7 @@ async def signup(
 
     # Hash password off the event loop (bcrypt is CPU-bound).
     password_hash = await asyncio.to_thread(hash_password, payload.password)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Generate a single-use, time-limited verification token (stored hashed).
     token = uuid.uuid4().hex
@@ -452,7 +450,7 @@ async def verify_email(token: str, request: Request) -> dict:
     ip = get_client_ip(request, settings)
     ip_hash = hash_client_ip(ip, settings.jwt_secret_key)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # 1. Fast O(1) SHA-256 lookup (tokens hashed by current code).
     sha_hash = _hash_verification_token(token)
@@ -540,11 +538,11 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
     if doc.get("email_verified", False):
         return {"status": "already_verified"}
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     last_sent = doc.get("verification_last_sent_at")
     if last_sent and isinstance(last_sent, datetime):
         if last_sent.tzinfo is None:
-            last_sent = last_sent.replace(tzinfo=timezone.utc)
+            last_sent = last_sent.replace(tzinfo=UTC)
         elapsed = (now - last_sent).total_seconds()
         if elapsed < settings.verification_resend_cooldown_seconds:
             raise HTTPException(
@@ -601,7 +599,7 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
 
 @app.get("/auth/me", response_model=MeResponse)
 async def me(
-    current_user: Optional[dict] = Depends(get_current_user),
+    current_user: dict | None = Depends(get_current_user),
 ) -> MeResponse:
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -628,7 +626,7 @@ async def me(
 @app.get("/activity")
 async def activity(
     limit: int = 50,
-    current_user: Optional[dict] = Depends(get_current_user),
+    current_user: dict | None = Depends(get_current_user),
 ) -> dict[str, Any]:
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -768,10 +766,10 @@ async def chat(
 
     try:
         reply = await _run_agent(payload.message, server_key, GROQ_FREE_TIER_MODEL)
-    except HTTPException as error:
+    except HTTPException:
         await quota_service.refund(decision)
         raise
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         await quota_service.refund(decision)
         ref = uuid.uuid4().hex
         logger.warning("Agent run failed (ref=%s): %s", ref, redact_secrets(str(error)))

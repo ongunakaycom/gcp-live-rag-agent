@@ -13,13 +13,11 @@ Covers:
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
-
-import pytest
+from datetime import UTC, datetime, timedelta
 
 from conftest import new_client_id
-from security import hash_password
 
+from security import hash_password
 
 # ---------------------------------------------------------------------------
 # Test helpers
@@ -364,7 +362,7 @@ async def test_expired_verification_token_is_rejected(client):
     db = await main.mongo_state.get_db()
 
     token = "expired-token"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expired_at = now - timedelta(seconds=60)
     await db[USERS_COLLECTION].insert_one(
         {

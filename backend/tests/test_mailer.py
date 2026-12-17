@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from datetime import datetime, timezone
 import smtplib
+from datetime import UTC, datetime
 
 import pytest
 
@@ -150,7 +149,7 @@ def test_send_admin_notification_failure_does_not_crash(smtp, monkeypatch, caplo
     success = send_admin_notification(
         new_user_email="newuser@example.com",
         user_id="user_12345",
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         settings=settings,
     )
     assert success is False
@@ -164,7 +163,7 @@ def test_send_admin_notification_success(smtp):
     success = send_admin_notification(
         new_user_email="newuser@example.com",
         user_id="user_12345",
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         settings=settings,
     )
     assert success is True

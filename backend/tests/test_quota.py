@@ -10,9 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timezone
-from typing import Any, Callable
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest_asyncio
 
@@ -43,7 +44,7 @@ async def quota_factory(mongo_state: Any):
             mongo_state,
             effective,
             collection_name=collection,
-            clock=clock or fixed_clock(datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)),
+            clock=clock or fixed_clock(datetime(2026, 12, 1, 12, 0, tzinfo=UTC)),
         )
         return service, ids, collection
 
@@ -77,7 +78,7 @@ async def test_each_user_gets_exactly_three_questions_per_day(quota_factory):
     assert snapshot.available is True
     assert snapshot.limit == 3
     assert snapshot.remaining == 0
-    assert snapshot.resets_at > datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    assert snapshot.resets_at > datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
 async def test_users_have_independent_quotas(quota_factory):
@@ -98,7 +99,7 @@ async def test_users_have_independent_quotas(quota_factory):
 
 
 async def test_quota_resets_at_utc_midnight(quota_factory):
-    now = [datetime(2026, 12, 1, 23, 59, tzinfo=timezone.utc)]
+    now = [datetime(2026, 12, 1, 23, 59, tzinfo=UTC)]
     service, ids, _ = await quota_factory(
         clock=lambda: now[0],
         quota_ip_daily_limit=0,
@@ -109,7 +110,7 @@ async def test_quota_resets_at_utc_midnight(quota_factory):
         assert (await service.reserve(identity)).allowed is True
     assert (await service.reserve(identity)).allowed is False
 
-    now[0] = datetime(2026, 12, 2, 0, 0, 1, tzinfo=timezone.utc)
+    now[0] = datetime(2026, 12, 2, 0, 0, 1, tzinfo=UTC)
     fresh = await service.reserve(identity)
     assert fresh.allowed is True
     assert fresh.remaining == 2

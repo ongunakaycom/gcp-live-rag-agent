@@ -10,8 +10,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from mongo import ACTIVITY_COLLECTION
 from security import redact_secrets
@@ -28,7 +29,7 @@ def hash_client_ip(client_ip: str, secret: str) -> str:
     ).hexdigest()[:16]
 
 
-def _sanitize_details(details: Optional[dict[str, Any]]) -> dict[str, Any]:
+def _sanitize_details(details: dict[str, Any] | None) -> dict[str, Any]:
     if not details:
         return {}
     sanitized: dict[str, Any] = {}
@@ -44,11 +45,11 @@ async def log_activity(
     db_getter: Callable[[], Awaitable[Any]],
     *,
     action: str,
-    user_id: Optional[str] = None,
-    email: Optional[str] = None,
-    ip_hash: Optional[str] = None,
-    user_agent: Optional[str] = None,
-    details: Optional[dict[str, Any]] = None,
+    user_id: str | None = None,
+    email: str | None = None,
+    ip_hash: str | None = None,
+    user_agent: str | None = None,
+    details: dict[str, Any] | None = None,
 ) -> None:
     """Insert an activity event into MongoDB ``activity_logs``.
 
@@ -65,7 +66,7 @@ async def log_activity(
             "ip_hash": ip_hash,
             "user_agent": (user_agent or "")[:256] or None,
             "details": _sanitize_details(details),
-            "created_at": datetime.now(timezone.utc),
+            "created_at": datetime.now(UTC),
         }
         await db[ACTIVITY_COLLECTION].insert_one(doc)
     except Exception as error:  # noqa: BLE001 - tracking must never fail the request

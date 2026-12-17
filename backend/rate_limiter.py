@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from firebase_admin import firestore as fs
 from google.cloud.firestore_v1.transaction import Transaction
@@ -45,7 +45,7 @@ GLOBAL_QUOTA_EXCEEDED = (
 
 
 def _today_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return datetime.now(UTC).strftime("%Y-%m-%d")
 
 
 def hash_ip(client_ip: str) -> str:
@@ -90,7 +90,7 @@ class RateLimiter:
 
         @fs.transactional
         def reserve_in_transaction(tx: Transaction) -> tuple[bool, str | None, int]:
-            now = datetime.now(timezone.utc).isoformat()
+            now = datetime.now(UTC).isoformat()
             user_snap = user_ref.get(transaction=tx)
             global_snap = global_ref.get(transaction=tx)
             user_count = int(user_snap.get("count")) if user_snap.exists else 0

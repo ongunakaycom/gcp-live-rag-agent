@@ -28,8 +28,8 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 from xml.etree import ElementTree as ET
 
@@ -38,8 +38,8 @@ import requests
 import urllib3
 from bs4 import BeautifulSoup
 from firebase_admin import credentials, firestore
-from google.cloud.firestore_v1.vector import Vector
 from google import genai
+from google.cloud.firestore_v1.vector import Vector
 from google.genai import types as genai_types
 from markdownify import markdownify as md
 
@@ -116,7 +116,7 @@ def _parse_locs(body: bytes) -> list[str]:
     return LOC_REGEX.findall(body.decode("utf-8", errors="ignore"))
 
 
-def clean_url(url: str) -> Optional[str]:
+def clean_url(url: str) -> str | None:
     if not url:
         return None
     lower = url.lower()
@@ -164,7 +164,7 @@ def collect_urls(session: requests.Session, limit: int) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def fetch_markdown(session: requests.Session, url: str) -> Optional[tuple[str, str]]:
+def fetch_markdown(session: requests.Session, url: str) -> tuple[str, str] | None:
     """Fetch a page and return (title, markdown), or None when not usable."""
     try:
         response = session.get(url, timeout=25, verify=False, allow_redirects=True)
@@ -251,7 +251,7 @@ def embed_chunks(client: genai.Client, chunks: list[str]) -> list[list[float]]:
 # ---------------------------------------------------------------------------
 
 
-def init_firestore() -> Any:  # noqa: ANN401 - returns a firestore.Client
+def init_firestore() -> Any:
     raw = os.getenv("FIREBASE_CREDENTIALS_JSON", "").strip()
     path = os.getenv("FIREBASE_CREDENTIALS_PATH", "serviceAccountKey.json")
     if raw:
@@ -277,7 +277,7 @@ def upsert_page(db: Any, client: genai.Client, url: str, title: str, markdown: s
 
     chunks = chunk_markdown(markdown)
     written = 0
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
 
     for chunk_index, chunk in enumerate(chunks):
         content_hash = hashlib.sha256(chunk.encode("utf-8")).hexdigest()
@@ -286,7 +286,7 @@ def upsert_page(db: Any, client: genai.Client, url: str, title: str, markdown: s
             continue
 
         vectors = embed_chunks(client, [chunk])
-        doc_id = hashlib.sha1(f"{url}#{chunk_index}".encode("utf-8")).hexdigest()
+        doc_id = hashlib.sha1(f"{url}#{chunk_index}".encode()).hexdigest()
         db.collection(COLLECTION_NAME).document(doc_id).set(
             {
                 "url": url,

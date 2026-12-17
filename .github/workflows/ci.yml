@@ -8,11 +8,16 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test backend
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     services:
       # MongoDB for DB-backed auth/quota/verification tests.
       # Readiness is polled by the "Wait for MongoDB" step below.
@@ -74,18 +79,59 @@ jobs:
           ENABLE_API_DOCS: "false"
         run: pytest -v
 
+  test-frontend:
+    name: Test frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+
   deploy-backend:
     name: Deploy backend to Render
     needs: test
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Environment protection: deployment branch policy restricted to `main`
+    # (configured on the backend-production GitHub Environment).
+    environment: backend-production
+    permissions:
+      # Least privilege: only read checkout contents. Deploys are triggered via
+      # the RENDER_DEPLOY_HOOK repo secret (webhook URL), not cloud IAM, so
+      # OIDC/id-token is not applicable for Render/Vercel webhook deploys.
+      contents: read
     steps:
       - name: Trigger Render deploy
         run: |
           if [ -z "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
-          echo "RENDER_DEPLOY_HOOK secret not set, skipping deploy"
-          exit 0
+            echo "ERROR: RENDER_DEPLOY_HOOK secret is not set; refusing to silently skip deploy." >&2
+            exit 1
           fi
           response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}")
           http_code=$(echo "$response" | tail -n1)
@@ -93,22 +139,30 @@ jobs:
           echo "Render deploy HTTP $http_code"
           echo "$body"
           if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
-          echo "Render deploy failed with HTTP $http_code"
-          exit 1
+            echo "Render deploy failed with HTTP $http_code"
+            exit 1
           fi
 
   deploy-frontend:
     name: Deploy frontend to Vercel
     needs: test
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Environment protection: deployment branch policy restricted to `main`
+    # (configured on the frontend-production GitHub Environment).
+    environment: frontend-production
+    permissions:
+      # Least privilege: only read checkout contents. Deploys are triggered via
+      # the VERCEL_DEPLOY_HOOK repo secret (webhook URL), not cloud IAM, so
+      # OIDC/id-token is not applicable for Render/Vercel webhook deploys.
+      contents: read
     steps:
       - name: Trigger Vercel deploy
         run: |
           if [ -z "${{ secrets.VERCEL_DEPLOY_HOOK }}" ]; then
-          echo "VERCEL_DEPLOY_HOOK secret not set, skipping deploy"
-          exit 0
+            echo "ERROR: VERCEL_DEPLOY_HOOK secret is not set; refusing to silently skip deploy." >&2
+            exit 1
           fi
           response=$(curl -s -w "\n%{http_code}" -X POST "${{ secrets.VERCEL_DEPLOY_HOOK }}")
           http_code=$(echo "$response" | tail -n1)
@@ -116,6 +170,6 @@ jobs:
           echo "Vercel deploy HTTP $http_code"
           echo "$body"
           if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "202" ]; then
-          echo "Vercel deploy failed with HTTP $http_code"
-          exit 1
+            echo "Vercel deploy failed with HTTP $http_code"
+            exit 1
           fi

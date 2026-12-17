@@ -21,11 +21,10 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Optional
-
-from bson import ObjectId
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import bcrypt
 import jwt
@@ -76,7 +75,7 @@ def validate_api_key(raw: str) -> str:
     return value
 
 
-def validate_client_id(raw: Optional[str]) -> Optional[str]:
+def validate_client_id(raw: str | None) -> str | None:
     """Validate the anonymous browser id, or return ``None`` when absent."""
     if raw is None:
         return None
@@ -88,7 +87,7 @@ def validate_client_id(raw: Optional[str]) -> Optional[str]:
     return value
 
 
-def parse_bool_header(raw: Optional[str]) -> bool:
+def parse_bool_header(raw: str | None) -> bool:
     return (raw or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -118,20 +117,20 @@ def redact_secrets(text: Any, *, limit: int = 600) -> str:
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
-def utc_day(now: Optional[datetime] = None) -> str:
+def utc_day(now: datetime | None = None) -> str:
     moment = now or utcnow()
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    return moment.astimezone(UTC).strftime("%Y-%m-%d")
 
 
-def seconds_until_utc_midnight(now: Optional[datetime] = None) -> int:
-    moment = (now or utcnow()).astimezone(timezone.utc)
+def seconds_until_utc_midnight(now: datetime | None = None) -> int:
+    moment = (now or utcnow()).astimezone(UTC)
     reset = datetime.combine(
         moment.date() + timedelta(days=1),
         datetime.min.time(),
-        tzinfo=timezone.utc,
+        tzinfo=UTC,
     )
     return max(1, int((reset - moment).total_seconds()))
 
@@ -142,13 +141,13 @@ def seconds_until_utc_midnight(now: Optional[datetime] = None) -> int:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedIdentity:
-    client_id: Optional[str]
+    client_id: str | None
     ip: str
     subject_key: str
     subject_hash: str
     ip_hash: str
-    user_id: Optional[str] = None
-    user_email: Optional[str] = None
+    user_id: str | None = None
+    user_email: str | None = None
 
     @property
     def has_client_id(self) -> bool:
@@ -203,7 +202,7 @@ class IdentityService:
     ) -> None:
         self._db_getter = db_getter
         self._settings = settings
-        self._pepper: Optional[bytes] = None
+        self._pepper: bytes | None = None
         self._lock = asyncio.Lock()
 
     async def pepper(self) -> bytes:
@@ -257,12 +256,12 @@ class IdentityService:
 
     def resolve(
         self,
-        client_id: Optional[str],
+        client_id: str | None,
         ip: str,
         pepper: bytes,
         *,
-        user_id: Optional[str] = None,
-        user_email: Optional[str] = None,
+        user_id: str | None = None,
+        user_email: str | None = None,
     ) -> ResolvedIdentity:
         if user_id:
             subject_key = f"user:{user_id}"
@@ -274,7 +273,7 @@ class IdentityService:
             pepper, subject_key.encode("utf-8"), hashlib.sha256
         ).hexdigest()
         ip_hash = hmac.new(
-            pepper, f"ip:{ip}".encode("utf-8"), hashlib.sha256
+            pepper, f"ip:{ip}".encode(), hashlib.sha256
         ).hexdigest()[:16]
         return ResolvedIdentity(
             client_id=client_id,
@@ -444,7 +443,7 @@ class SecurityMiddleware:
 async def get_user_by_email(
     email: str,
     db_getter: Callable[[], Awaitable[Any]],
-) -> Optional[dict]:
+) -> dict | None:
     """Fetch a user document by email address."""
     db = await db_getter()
     if db is None:
@@ -471,7 +470,7 @@ async def authenticate_user(
     db_getter: Callable[[], Awaitable[Any]],
     *,
     settings: Settings,
-) -> Optional[str]:
+) -> str | None:
     """Verify user credentials and return a JWT token if valid."""
     doc = await get_user_by_email(email, db_getter)
     if doc is None:
@@ -506,13 +505,13 @@ def verify_password(password: str, hashed: str) -> bool:
 
 def create_access_token(
     data: dict,
-    expires_delta: Optional[timedelta] = None,
+    expires_delta: timedelta | None = None,
     *,
     settings: Settings,
 ) -> str:
     """Create a signed JWT access token."""
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (
+    expire = datetime.now(UTC) + (
         expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
     )
     to_encode.update({"exp": expire})
@@ -524,7 +523,7 @@ def decode_access_token(token: str, *, settings: Settings) -> dict:
     return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
 
 
-def extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+def extract_bearer_token(authorization: str | None) -> str | None:
     """Extract the bearer token from an ``Authorization`` header."""
     if not authorization:
         return None

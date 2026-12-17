@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Optional
+from typing import Any
 
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
@@ -40,10 +40,10 @@ class MongoState:
         self._uri = uri
         self._db_name = db_name
         self._timeout_ms = timeout_ms
-        self._client: Optional[AsyncMongoClient] = None
+        self._client: AsyncMongoClient | None = None
         self._db: Any = None
         self._available = False
-        self._last_error: Optional[str] = None
+        self._last_error: str | None = None
         self._last_attempt = 0.0
         self._retry_cooldown_seconds = 10.0
         self._indexes_ready = False
@@ -53,7 +53,7 @@ class MongoState:
         return self._available
 
     @property
-    def last_error(self) -> Optional[str]:
+    def last_error(self) -> str | None:
         return self._last_error
 
     def _new_client(self) -> AsyncMongoClient:
@@ -75,7 +75,7 @@ class MongoState:
             return True
 
         self._last_attempt = time.monotonic()
-        client: Optional[AsyncMongoClient] = None
+        client: AsyncMongoClient | None = None
         try:
             client = self._new_client()
             await client.admin.command("ping")

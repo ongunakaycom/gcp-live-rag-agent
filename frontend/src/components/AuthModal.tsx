@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   signup,
@@ -38,6 +38,28 @@ export default function AuthModal({
   const [isLoading, setIsLoading] = useState(false);
   const [verified, setVerified] = useState(false);
 
+  // Stable callback to (re)set the auth mode.
+  const setIsLoginMode = useCallback((next: Mode, fromUrl: boolean) => {
+    setMode((prev) => (fromUrl || prev !== next ? next : prev));
+  }, []);
+
+  // Verifies an email token (from a ?token=... link).
+  const handleVerifyToken = useCallback(async (token: string) => {
+    setIsLoading(true);
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+    const res = await verifyEmail(apiUrl, token);
+    setIsLoading(false);
+    if (res.ok) {
+      setVerified(true);
+      setVerifyEmail(res.email ?? email);
+      setError("Email verified successfully. You can now log in.");
+      setMode("login");
+      setEmail(res.email ?? "");
+    } else {
+      setError(res.detail ?? "Invalid or expired verification token.");
+    }
+  }, [email]);
+
   useEffect(() => {
     if (!open) return;
     if (initialMode === "verify") {
@@ -46,23 +68,15 @@ export default function AuthModal({
       setIsLoginMode(initialMode === "login" ? "login" : "signup", false);
     }
     setError(null);
-    // A verification token passed from the page (a ?token=... link was opened
-    // directly) — verify it now.
     if (initialToken) {
       void handleVerifyToken(initialToken);
     } else {
-      // Fallback: a ?token=... still present in the URL (e.g. AuthModal used
-      // standalone without the page clearing it first).
       const token = searchParams?.get("token");
       if (token) {
         void handleVerifyToken(token);
       }
     }
-  }, [initialMode, initialToken, open, searchParams]);
-
-  function setIsLoginMode(next: Mode, fromUrl: boolean) {
-    if (fromUrl || mode !== next) setMode(next);
-  }
+  }, [initialMode, initialToken, open, searchParams, handleVerifyToken, setIsLoginMode]);
 
   if (!open) return null;
 
@@ -79,9 +93,7 @@ export default function AuthModal({
     setIsLoading(false);
 
     if (res.ok && res.access_token) {
-      // Persist the token so handleCheckVerified can re-fetch /auth/me after verification.
       sessionStorage.setItem("gcp_rag_token", res.access_token);
-      // After signup/login, confirm verification status before granting access.
       const userData = await fetchMe(apiUrl, res.access_token);
       if (userData) {
         if (userData.email_verified) {
@@ -89,7 +101,6 @@ export default function AuthModal({
           onClose();
           return;
         }
-        // Account exists but is not yet verified: guide the user to verify.
         setVerifyEmail(userData.email);
         setMode("verify");
         setError(
@@ -99,7 +110,6 @@ export default function AuthModal({
       }
     }
 
-    // Surface verification-gating errors clearly.
     if (res.status === 403 && res.detail === "EMAIL_NOT_VERIFIED") {
       setVerifyEmail(email);
       setMode("verify");
@@ -127,14 +137,10 @@ export default function AuthModal({
     setError(null);
     setIsLoading(true);
     const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-    // Re-use the token from the last login/signup if we have one stored; otherwise
-    // ask the user to log in again once they've clicked the link in their inbox.
     const token = sessionStorage.getItem("gcp_rag_token");
     if (token) {
       const userData = await fetchMe(apiUrl, token);
       if (userData?.email_verified) {
-        // Re-login to obtain a fresh JWT with email_verified=true so that
-        // subsequent /chat calls are not rejected with 403 EMAIL_NOT_VERIFIED.
         const loginRes = await login(apiUrl, userData.email, password);
         const freshToken = loginRes.ok && loginRes.access_token ? loginRes.access_token : token;
         if (loginRes.ok && loginRes.access_token) {
@@ -150,22 +156,6 @@ export default function AuthModal({
     setError(
       "Not verified yet. Please open the verification link from your inbox, then click Continue."
     );
-  };
-
-  const handleVerifyToken = async (token: string) => {
-    setIsLoading(true);
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-    const res = await verifyEmail(apiUrl, token);
-    setIsLoading(false);
-    if (res.ok) {
-      setVerified(true);
-      setVerifyEmail(res.email ?? email);
-      setError("Email verified successfully. You can now log in.");
-      setMode("login");
-      setEmail(res.email ?? "");
-    } else {
-      setError(res.detail ?? "Invalid or expired verification token.");
-    }
   };
 
   return (

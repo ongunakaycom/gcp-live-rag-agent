@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import rehypeSanitize from "rehype-sanitize";
 import CodeBlock from "./CodeBlock";
 import SourceCards, { extractSources } from "./SourceCards";
 import { ChatMessage } from "@/lib/api";
@@ -81,6 +82,7 @@ export default function ChatArea({
                     <div className="max-w-none [&_a]:text-accent [&_a:hover]:underline [&_code]:break-words [&_h2]:mt-4 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-ink-primary [&_h3]:mt-3 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-ink-primary [&_li]:my-0.5 [&_ol]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-2 [&_pre]:overflow-x-auto [&_strong]:text-ink-primary [&_table]:w-full [&_table]:table-fixed [&_td]:break-words [&_th]:break-words [&_ul]:my-2 [&_ul]:list-disc [&_ul]:pl-5">
                       <ReactMarkdown
                         remarkPlugins={[remarkGfm]}
+                        rehypePlugins={[rehypeSanitize]}
                         components={{
                           table({ children }) {
                             return (

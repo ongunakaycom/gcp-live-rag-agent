@@ -113,12 +113,12 @@ export default function Home() {
     sessionStorage.setItem("gcp_rag_token", newToken);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     setUser(null);
     setToken(null);
     sessionStorage.removeItem("gcp_rag_token");
     setAuthModalOpen(false);
-  };
+  }, []);
 
   const handleSend = useCallback(
     async (message: string) => {

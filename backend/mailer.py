@@ -12,7 +12,7 @@ import email.message
 import logging
 import os
 import smtplib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import requests
 
@@ -214,11 +214,20 @@ def send_admin_notification(
     if not admin_email:
         return False
 
-    timestamp_str = created_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    subject = f"[Admin Alert] New User Signup: {new_user_email}"
+    # Mask email for GDPR / privacy compliance in admin notification
+    masked_email = new_user_email
+    if "@" in new_user_email:
+        name_part, domain_part = new_user_email.split("@", 1)
+        if len(name_part) > 1:
+            masked_email = name_part[0] + "***@" + domain_part
+        else:
+            masked_email = "***@" + domain_part
+
+    timestamp_str = created_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    subject = f"[Admin Alert] New User Signup: {masked_email}"
     text = (
         f"A new user has registered on GCP Live RAG Agent.\n\n"
-        f"Email: {new_user_email}\n"
+        f"Email: {masked_email}\n"
         f"User ID: {user_id}\n"
         f"Created At: {timestamp_str}\n"
         f"Initial Verification Status: Unverified\n"
@@ -230,7 +239,7 @@ def send_admin_notification(
         <table style="width: 100%; border-collapse: collapse; margin-top: 15px;">
             <tr>
                 <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; font-weight: bold; width: 140px;">Email:</td>
-                <td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">{new_user_email}</td>
+                <td style="padding: 8px; border-bottom: 1px solid #e5e7eb;">{masked_email}</td>
             </tr>
             <tr>
                 <td style="padding: 8px; border-bottom: 1px solid #e5e7eb; font-weight: bold;">User ID:</td>
