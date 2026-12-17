@@ -90,7 +90,7 @@ class MongoState:
             if client is not None:
                 try:
                     await client.close()
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001, S110
                     pass
             return False
 
@@ -180,7 +180,7 @@ class MongoState:
         if client is not None:
             try:
                 await client.close()
-            except Exception:  # noqa: BLE001 - shutdown must be quiet
+            except Exception:  # noqa: BLE001, S110 - shutdown must be quiet
                 pass
 
 

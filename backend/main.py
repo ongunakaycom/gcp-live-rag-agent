@@ -27,13 +27,13 @@ import asyncio
 import hashlib
 import logging
 import os
-import requests
 import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import requests
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -188,7 +188,7 @@ oauth2_scheme = HTTPBearer(auto_error=False)
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(oauth2_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(oauth2_scheme),  # noqa: B008
 ) -> dict | None:
     if not credentials:
         return None
@@ -205,7 +205,7 @@ async def get_current_user(
 
 
 async def require_verified_user(
-    current_user: dict | None = Depends(get_current_user),
+    current_user: dict | None = Depends(get_current_user),  # noqa: B008
 ) -> dict:
     """Return current user only if authenticated AND email-verified.
 
@@ -769,7 +769,7 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
 
 @app.get("/auth/me", response_model=MeResponse)
 async def me(
-    current_user: dict | None = Depends(get_current_user),
+    current_user: dict | None = Depends(get_current_user),  # noqa: B008
 ) -> MeResponse:
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -796,7 +796,7 @@ async def me(
 @app.get("/activity")
 async def activity(
     limit: int = 50,
-    current_user: dict | None = Depends(get_current_user),
+    current_user: dict | None = Depends(get_current_user),  # noqa: B008
 ) -> dict[str, Any]:
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -860,7 +860,7 @@ async def health() -> dict[str, str]:
 async def chat(
     payload: ChatRequest,
     request: Request,
-    current_user: dict = Depends(require_verified_user),
+    current_user: dict = Depends(require_verified_user),  # noqa: B008
 ) -> JSONResponse:
     client_id = validate_client_id(request.headers.get("x-client-id"))
     if client_id is None:
