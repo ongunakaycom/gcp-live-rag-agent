@@ -2,7 +2,7 @@
 # google-genai is used only for the isolated RAG embedding path
 # (gemini-embedding-001); chat/completion is served by Groq.
 fastapi==0.165.0
-uvicorn[standard]==0.55.0
+uvicorn[standard]==0.56.0
 pydantic==2.14.4
 google-genai==1.75.0
 firebase-admin==6.6.0
