@@ -163,6 +163,9 @@ app = FastAPI(
     description="Groq-powered agent with live Firestore Vector Search over the official GCP docs.",
     version="2.0.0",
     lifespan=lifespan,
+    docs_url=None if not settings.enable_api_docs else "/docs",
+    redoc_url=None if not settings.enable_api_docs else "/redoc",
+    openapi_url=None if not settings.enable_api_docs else "/openapi.json",
 )
 
 app.add_middleware(SecurityMiddleware, settings=settings)

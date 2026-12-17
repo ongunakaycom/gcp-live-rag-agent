@@ -1,0 +1,5 @@
+[tool.ruff]
+src = ["backend"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["config", "security", "activity", "mailer", "mongo", "quota", "agent", "ingestion", "tests"]
