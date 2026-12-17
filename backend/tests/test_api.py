@@ -451,8 +451,8 @@ def _fake_idinfo(
     return {"sub": sub, "email": email, "email_verified": verified, "iss": iss}
 
 
-async def _fake_verify_oauth2_token(credential: str, request, audience=None) -> dict:
-    """Stand-in for ``google.oauth2.id_token.verify_oauth2_token``."""
+def _fake_verify_oauth2_token(credential: str, request, audience=None) -> dict:
+    """Stand-in for ``google.oauth2.id_token.verify_oauth2_token`` (called sync)."""
     return _fake_idinfo()
 
 
@@ -547,7 +547,7 @@ async def test_google_links_existing_email_account(client, monkeypatch):
 async def test_google_email_not_verified(client, monkeypatch):
     """Google account with email_verified=False -> 403 GOOGLE_EMAIL_NOT_VERIFIED."""
 
-    async def unverified(credential: str, request, audience=None) -> dict:
+    def unverified(credential: str, request, audience=None) -> dict:
         return _fake_idinfo(verified=False)
 
     monkeypatch.setattr("main.id_token.verify_oauth2_token", unverified)
@@ -559,7 +559,7 @@ async def test_google_email_not_verified(client, monkeypatch):
 async def test_google_invalid_token(client, monkeypatch):
     """Invalid/malformed token -> 401 Invalid Google credential."""
 
-    async def boom(credential: str, request, audience=None) -> dict:
+    def boom(credential: str, request, audience=None) -> dict:
         raise ValueError("bad token")
 
     monkeypatch.setattr("main.id_token.verify_oauth2_token", boom)
@@ -574,7 +574,7 @@ async def test_google_not_configured_returns_503(client, monkeypatch):
 
     monkeypatch.setattr(
         "main.settings",
-        main.settings.model_copy(update={"google_client_id": ""}),
+        replace(main.settings, google_client_id=""),
     )
     resp = await client.post("/auth/google", json={"credential": "fake.credential"})
     assert resp.status_code == 503

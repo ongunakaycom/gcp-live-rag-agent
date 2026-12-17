@@ -24,7 +24,7 @@ os.environ.setdefault("ALLOWED_ORIGINS", "http://localhost:3000")
 os.environ.setdefault("TRUST_PROXY_HEADERS", "false")
 os.environ.setdefault("ENABLE_HSTS", "false")
 os.environ.setdefault("ENABLE_API_DOCS", "false")
-os.environ.setdefault("GOOGLE_CLIENT_ID", "test-google-client-id.apps.googleusercontent.com")
+os.environ["GOOGLE_CLIENT_ID"] = "test-google-client-id.apps.googleusercontent.com"
 
 
 def new_client_id() -> str:
