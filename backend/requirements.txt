@@ -3,6 +3,7 @@
 # (gemini-embedding-001); chat/completion is served by Groq.
 fastapi==0.168.1
 uvicorn[standard]==0.57.0
+google-auth==2.63.7
 pydantic==2.14.4
 google-genai==1.75.0
 firebase-admin==7.8.0
