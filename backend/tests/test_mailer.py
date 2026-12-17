@@ -170,8 +170,8 @@ def test_send_admin_notification_success(smtp):
     assert len(smtp) == 1
     assert len(smtp[0].messages) == 1
     msg = smtp[0].messages[0]
-    assert "New User Signup: newuser@example.com" in msg["Subject"]
+    assert "New User Signup: n***@example.com" in msg["Subject"]
     assert msg["To"] == settings.admin_notify_email
     body = _message_body(msg)
     assert "user_12345" in body
-    assert "newuser@example.com" in body
+    assert "n***@example.com" in body
