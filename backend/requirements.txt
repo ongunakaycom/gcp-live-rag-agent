@@ -12,7 +12,7 @@ beautifulsoup4==4.12.3
 markdownify==1.2.4
 python-dotenv==1.2.4
 pymongo==4.20.2
-cryptography==50.0.2
+cryptography==51.0.1
 bcrypt==5.1.0
 PyJWT==2.10.1
 groq==1.7.0
