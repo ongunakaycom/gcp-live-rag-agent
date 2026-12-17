@@ -16,3 +16,5 @@ cryptography==51.0.1
 bcrypt==5.1.0
 PyJWT==2.15.1
 groq==1.7.0
+# httpcore2 (transitive via firebase-admin/google-genai) requires h11>=0.16.
+h11>=0.16
