@@ -97,6 +97,27 @@ def key_hint(api_key: str) -> str:
     return api_key[-4:]
 
 
+def mask_email(email: Any) -> str:
+    """PII-safe representation of an email address for logs and metrics.
+
+    Keeps the first character of the local part and of the domain plus the
+    top-level label (``john.doe@example.com`` -> ``j***@e***.com``) and strips
+    control characters/whitespace so the value cannot forge log lines.
+    """
+    value = "".join(
+        character
+        for character in str(email or "")
+        if character.isprintable() and not character.isspace()
+    )
+    local, _, domain = value.partition("@")
+    local_masked = f"{local[:1]}***" if local else "***"
+    if not domain:
+        return local_masked
+    domain_label, _, tld = domain.rpartition(".")
+    domain_masked = f"{domain[:1]}***" if not domain_label else f"{domain[:1]}***.{tld or '***'}"
+    return f"{local_masked}@{domain_masked}"
+
+
 def compute_fingerprint(secret: bytes, api_key: str) -> str:
     """Keyed fingerprint used for audit/deduplication (never the raw key)."""
     return hmac.new(secret, api_key.encode("utf-8"), hashlib.sha256).hexdigest()[:16]

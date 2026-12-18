@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 import requests
 
 from config import Settings
-from security import redact_secrets
+from security import mask_email, redact_secrets
 
 logger = logging.getLogger("gcp-live-rag-agent.mailer")
 
@@ -90,17 +90,17 @@ def _send_via_gmail_api(
             logger.warning(
                 "Gmail API send failed (%s) to %s: %s",
                 send_resp.status_code,
-                to_email,
+                mask_email(to_email),
                 redact_secrets(send_resp.text),
             )
             return False
 
-        logger.info("Email sent via Gmail REST API to %s: %s", to_email, subject)
+        logger.info("Email sent via Gmail REST API to %s: %s", mask_email(to_email), subject)
         return True
     except Exception as error:  # noqa: BLE001
         logger.warning(
             "Gmail API request error to %s (%s): %s",
-            to_email,
+            mask_email(to_email),
             subject,
             redact_secrets(str(error)),
         )
@@ -139,7 +139,10 @@ def send_email(
         )
 
     if not settings.smtp_user or not settings.smtp_app_password:
-        logger.info("Neither Gmail API nor SMTP credentials configured; skipping email to %s", to_email)
+        logger.info(
+            "Neither Gmail API nor SMTP credentials configured; skipping email to %s",
+            mask_email(to_email),
+        )
         return False
 
     try:
@@ -152,12 +155,12 @@ def send_email(
                 server.starttls()
                 server.login(settings.smtp_user, settings.smtp_app_password)
                 server.send_message(msg)
-        logger.info("Email sent via SMTP to %s: %s", to_email, subject)
+        logger.info("Email sent via SMTP to %s: %s", mask_email(to_email), subject)
         return True
     except Exception as error:  # noqa: BLE001
         logger.warning(
             "Failed to send email to %s (%s): %s",
-            to_email,
+            mask_email(to_email),
             subject,
             redact_secrets(str(error)),
         )

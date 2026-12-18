@@ -11,6 +11,7 @@ from config import redact_mongo_uri, settings
 from security import (
     InMemoryBurstLimiter,
     get_client_ip,
+    mask_email,
     redact_secrets,
     seconds_until_utc_midnight,
 )
@@ -78,6 +79,24 @@ def test_mongo_uri_redaction_keeps_host_but_hides_credentials():
     redacted = redact_mongo_uri("mongodb://rag:super-secret@db.example:27017/app")
     assert "super-secret" not in redacted
     assert "db.example:27017/app" in redacted
+
+
+def test_mask_email_hides_local_part_and_domain():
+    assert mask_email("john.doe@example.com") == "j***@e***.com"
+    assert mask_email("a@b.co") == "a***@b***.co"
+    assert mask_email("no-domain") == "n***"
+    assert mask_email("") == "***"
+    assert mask_email(None) == "***"
+
+
+def test_mask_email_strips_control_characters_and_whitespace():
+    forged = "attacker\n2026-12-18 ERROR fake log line\tvictim@example.com"
+    masked = mask_email(forged)
+    assert "\n" not in masked
+    assert "\t" not in masked
+    assert "fake log line" not in masked
+    # First char of the (mangled) local part + first char of the domain.
+    assert masked == "a***@e***.com"
 
 
 def test_reset_window_is_positive_and_under_a_day():
