@@ -78,3 +78,5 @@ services:
         value: "60"
       - key: ENABLE_API_DOCS
         value: "false"
+      - key: GOOGLE_CLIENT_ID
+        sync: false
