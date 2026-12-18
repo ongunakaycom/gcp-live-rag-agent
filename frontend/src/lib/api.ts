@@ -259,6 +259,33 @@ export async function login(
   }
 }
 
+export async function googleLogin(
+  apiUrl: string,
+  credential: string
+): Promise<AuthResult> {
+  try {
+    const response = await fetch(`${apiUrl}/auth/google`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        detail: errorDetail(body, "Google sign-in failed."),
+      };
+    }
+    return {
+      ok: true,
+      access_token: body.access_token,
+    };
+  } catch {
+    return { ok: false, detail: "Could not reach server for Google sign-in." };
+  }
+}
+
 export async function fetchMe(apiUrl: string, token: string): Promise<User | null> {
   try {
     const response = await fetch(`${apiUrl}/auth/me`, {

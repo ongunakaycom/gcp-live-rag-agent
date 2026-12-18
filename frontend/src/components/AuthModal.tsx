@@ -1,10 +1,12 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import Script from "next/script";
 import { useSearchParams } from "next/navigation";
 import {
   signup,
   login,
+  googleLogin,
   fetchMe,
   verifyEmail,
   resendVerification,
@@ -37,6 +39,12 @@ export default function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [verified, setVerified] = useState(false);
+
+  // Google Sign-In (OIDC). Hidden entirely when the client id is not configured.
+  const googleClientId = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ?? "").trim();
+  const [scriptReady, setScriptReady] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const googleButtonContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Stable callback to (re)set the auth mode.
   const setIsLoginMode = useCallback((next: Mode, fromUrl: boolean) => {
@@ -77,6 +85,74 @@ export default function AuthModal({
       }
     }
   }, [initialMode, initialToken, open, searchParams, handleVerifyToken, setIsLoginMode]);
+
+  // If the GIS script was already loaded earlier in this page session, mark ready.
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.google?.accounts?.id) {
+      setScriptReady(true);
+    }
+  }, []);
+
+  // Handles a Google ID token (credential) returned by Google Sign-In.
+  const handleGoogleCredential = useCallback(
+    async (response: GoogleCredentialResponse) => {
+      const credential = response?.credential;
+      if (!credential) return;
+      setGoogleLoading(true);
+      setError(null);
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+      const res = await googleLogin(apiUrl, credential);
+      setGoogleLoading(false);
+      if (res.ok && res.access_token) {
+        sessionStorage.setItem("gcp_rag_token", res.access_token);
+        const userData = await fetchMe(apiUrl, res.access_token);
+        if (userData && userData.email_verified) {
+          onSuccess(userData, res.access_token);
+          onClose();
+          return;
+        }
+        setError("Google account could not be verified. Please try again.");
+        return;
+      }
+      setError(res.detail ?? "Google sign-in failed. Please try again.");
+    },
+    [onSuccess, onClose]
+  );
+
+  // Keep the latest callback without re-initializing GIS on every parent render.
+  const handleGoogleCredentialRef = useRef(handleGoogleCredential);
+  useEffect(() => {
+    handleGoogleCredentialRef.current = handleGoogleCredential;
+  }, [handleGoogleCredential]);
+
+  // Initialize GIS and render the official Google button whenever the modal is
+  // open in login/signup mode and both the script and client id are available.
+  useEffect(() => {
+    if (!open || !googleClientId || mode === "verify") return;
+    if (typeof window === "undefined") return;
+    const gisAvailable =
+      scriptReady || Boolean(window.google?.accounts?.id);
+    const googleId = window.google?.accounts?.id;
+    const container = googleButtonContainerRef.current;
+    if (!gisAvailable || !googleId || !container) return;
+    try {
+      googleId.initialize({
+        client_id: googleClientId,
+        callback: (response: GoogleCredentialResponse) => {
+          void handleGoogleCredentialRef.current(response);
+        },
+      });
+      container.innerHTML = "";
+      googleId.renderButton(container, {
+        theme: "filled_black",
+        size: "large",
+        width: 340,
+        text: mode === "signup" ? "signup_with" : "continue_with",
+      });
+    } catch {
+      // GIS unavailable; keep the email/password flow usable.
+    }
+  }, [open, mode, scriptReady, googleClientId]);
 
   if (!open) return null;
 
@@ -165,6 +241,15 @@ export default function AuthModal({
       aria-modal={true}
       onClick={onClose}
     >
+      {googleClientId && (
+        <Script
+          id="google-gsi-client"
+          src="https://accounts.google.com/gsi/client"
+          strategy="afterInteractive"
+          onLoad={() => setScriptReady(true)}
+          onReady={() => setScriptReady(true)}
+        />
+      )}
       <div
         className="w-[92vw] max-w-md rounded-xl border border-subtle bg-[#111827]/95 p-6 shadow-2xl backdrop-blur-md"
         onClick={(e) => e.stopPropagation()}
@@ -237,51 +322,82 @@ export default function AuthModal({
         )}
 
         {mode !== "verify" && (
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            <div>
-              <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
-                Email Address
-              </label>
-              <input
-                type="email"
-                required
-                autoComplete="username"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
-              />
-            </div>
-
-            {error && (
-              <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
-                {error}
+          <>
+            {googleClientId && (
+              <div className="mt-5">
+                {scriptReady ? (
+                  <div
+                    ref={googleButtonContainerRef}
+                    className={`flex min-h-[44px] justify-center ${
+                      googleLoading ? "pointer-events-none opacity-60" : ""
+                    }`}
+                  />
+                ) : (
+                  <div
+                    className="mx-auto h-[44px] w-[340px] max-w-full animate-pulse rounded-lg border border-subtle bg-elevated"
+                    aria-hidden="true"
+                  />
+                )}
+                {googleLoading && (
+                  <p className="mt-2 text-center text-xs text-ink-secondary">
+                    Signing in with Google...
+                  </p>
+                )}
+                <div className="my-4 flex items-center gap-3">
+                  <span className="h-px flex-1 bg-subtle" />
+                  <span className="text-xs uppercase tracking-wide text-ink-passive">
+                    or continue with email
+                  </span>
+                  <span className="h-px flex-1 bg-subtle" />
+                </div>
               </div>
             )}
+            <form onSubmit={handleSubmit} className={googleClientId ? "space-y-4" : "mt-5 space-y-4"}>
+              <div>
+                <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  required
+                  autoComplete="username"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
+                />
+              </div>
 
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-canvas transition-colors hover:bg-accent-hover disabled:opacity-50"
-            >
-              {isLoading ? "Please wait…" : mode === "login" ? "Log In" : "Create Account"}
-            </button>
-          </form>
+              <div>
+                <label className="block text-xs font-medium uppercase tracking-wide text-ink-passive mb-1.5">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg border border-subtle bg-canvas px-3 py-2.5 text-sm text-ink-primary placeholder:text-ink-passive focus:border-accent focus:outline-none"
+                />
+              </div>
+
+              {error && (
+                <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-canvas transition-colors hover:bg-accent-hover disabled:opacity-50"
+              >
+                {isLoading ? "Please wait…" : mode === "login" ? "Log In" : "Create Account"}
+              </button>
+            </form>
+          </>
         )}
       </div>
     </div>
