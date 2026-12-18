@@ -51,8 +51,9 @@ address is verified), **transactional email via Google Workspace SMTP**, and a
   so Google accounts sign in immediately without SMTP verification. The
   frontend renders a "Continue with Google" button when
   `NEXT_PUBLIC_GOOGLE_CLIENT_ID` is set.
-- **Self-updating knowledge base** — a GitHub Action re-crawls, re-embeds and
-  upserts changed documentation pages into Firestore every Sunday night.
+- **Self-updating knowledge base** — a quota-budgeted GitHub Action
+  incrementally re-crawls, re-embeds only changed chunks and upserts
+  documentation pages into Firestore daily (resumable across free-tier runs).
 - **Developer-grade UI** — dark, Linear/Vercel-style chat with Markdown, syntax
   highlighting, one-click code copy and a server wake-up indicator.
 
@@ -69,7 +70,7 @@ flowchart LR
     GQ -->|system instruction + message| API
     API -->|embed query| GEM[Gemini API<br/>gemini-embedding-001]
     GEM -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
-    GHA[GitHub Actions<br/>sync_docs.yml weekly] -->|crawl + chunk + embed + upsert| FS
+    GHA[GitHub Actions<br/>sync_docs.yml daily] -->|incremental crawl + budgeted embed + upsert| FS
     GHA[GitHub Actions<br/>ci.yml on push] -->|pytest backend| T[Test results]
     API -->|grounded Markdown<br/>+ Sources| U
     SMTP[Google Workspace SMTP<br/>smtp.gmail.com:587] -->|verify + admin notify| API
@@ -79,15 +80,28 @@ flowchart LR
 
 1. **Crawl** — `backend/ingestion/update_docs.py` reads the `cloud.google.com`
    sitemap index, filters to GCP/Kubernetes product areas and downloads pages
-   with polite, randomized delays.
-2. **Extract** — HTML is stripped down to clean, LLM-friendly Markdown
+   with polite delays and full TLS certificate verification.
+2. **Incremental skip** — per-URL sync metadata in `rag_sync_state` stores
+   `lastmod`, page content hash and chunk hashes. Pages whose sitemap `lastmod`
+   matches are skipped without fetching; pages whose cleaned Markdown hash is
+   unchanged spend **0 embedding calls**.
+3. **Extract** — HTML is stripped down to clean, LLM-friendly Markdown
    (BeautifulSoup + markdownify), skipping short and non-English pages.
-3. **Chunk & embed** — Markdown is split into overlapping ~1500-character chunks
-   and embedded with `gemini-embedding-001` (truncated to 768 dimensions).
-4. **Upsert** — chunks are written to the `gcloud_docs` Firestore collection with
-   a content hash so unchanged pages are never re-embedded (cost-aware).
+4. **Chunk & diff** — Markdown is split into overlapping ~1500-character chunks.
+   Only new/modified chunks are embedded; unchanged chunks are reused (even if
+   shifted) and orphaned chunk documents from previous versions are deleted.
+5. **Quota-budgeted embed** — chunks are embedded with `gemini-embedding-001`
+   (768 dimensions) under `MAX_EMBEDDINGS_PER_RUN` (default `750`, leaving daily
+   headroom for live user RAG queries on the shared 1000/day free tier), gentle
+   RPM pacing and exponential backoff/jitter on transient `429`/`5xx` errors.
+   Reaching the budget or daily quota checkpoints cleanly and resumes next run.
+6. **Queue & upsert** — never-indexed URLs go first, then changed `lastmod`,
+   then oldest `last_checked_at`; chunks are written to `gcloud_docs` and URLs
+   returning `404`/`410` for 3 consecutive runs have stale chunks removed.
 
 ### Firestore schema
+
+Chunk collection `gcloud_docs`:
 
 | Field             | Type            | Notes                                  |
 | ----------------- | --------------- | -------------------------------------- |
@@ -99,6 +113,19 @@ flowchart LR
 | `chunk_index`     | `number`        | Chunk position within the page         |
 | `content_sha256`  | `string`        | Change detection hash                  |
 | `updated_at`      | `string` (ISO)  | Last write timestamp                   |
+
+Sync metadata collection `rag_sync_state` (document id = `sha256(url)`):
+
+| Field                  | Type            | Notes                                    |
+| ---------------------- | --------------- | ---------------------------------------- |
+| `url`                  | `string`        | Source documentation URL                 |
+| `sitemap_lastmod`      | `string`        | Last seen sitemap `lastmod`              |
+| `content_hash`         | `string`        | SHA-256 of the cleaned page Markdown     |
+| `chunk_hashes`         | `string[]`      | Per-chunk SHA-256 hashes                 |
+| `chunk_doc_ids`        | `string[]`      | Firestore chunk document ids             |
+| `last_checked_at`      | `string` (ISO)  | Last successful check                    |
+| `last_indexed_at`      | `string` (ISO)  | Last successful index                    |
+| `consecutive_failures` | `number`        | Consecutive fetch/index failures         |
 
 Create the Firestore vector index once, before running the ingestion pipeline:
 
@@ -179,8 +206,13 @@ docker run --rm -p 8000:8000 --env-file .env gcp-live-rag-agent
 
 ```bash
 cd backend
-GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 python ingestion/update_docs.py
+GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 MAX_EMBEDDINGS_PER_RUN=750 python ingestion/update_docs.py
 ```
+
+The first free-tier backfill is resumable: if the embedding budget or daily
+quota is reached mid-run, already-embedded chunks are kept and the next run
+continues with never-indexed URLs first. `MAX_PAGES`/`MAX_EMBEDDINGS_PER_RUN`
+can be overridden when triggering the workflow manually.
 
 ## Deployment
 
@@ -214,7 +246,8 @@ then runs the test suite).
 
 Add repository secret `FIREBASE_CREDENTIALS_JSON` for the
 [`sync_docs.yml`](.github/workflows/sync_docs.yml) knowledge-base refresh
-(runs every Sunday at 02:00 UTC, and on demand).
+(runs daily at 03:17 UTC and on demand, writing sync metrics to the GitHub step
+summary).
 
 ## API reference
 
