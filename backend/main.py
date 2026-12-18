@@ -63,7 +63,6 @@ from security import (
     decode_access_token,
     get_client_ip,
     hash_password,
-    mask_email,
     redact_secrets,
     validate_client_id,
     verify_password,
@@ -745,11 +744,10 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
         raise HTTPException(status_code=502, detail="Verification email could not be sent.")
     if not sent:
         # SMTP credentials not configured or the upstream mail server rejected
-        # the message. Do not pretend the email was sent.
-        logger.warning(
-            "Verification email not sent to %s: SMTP not configured or delivery failed",
-            mask_email(payload.email),
-        )
+        # the message. Do not pretend the email was sent. The recipient is
+        # deliberately not logged: it is user-controlled, and even a masked
+        # value would keep taint flowing into the log sink (CodeQL #19/#29).
+        logger.warning("Verification email not sent: SMTP not configured or delivery failed")
         raise HTTPException(
             status_code=502,
             detail="Verification email could not be sent. Please try again later or contact support.",
