@@ -63,6 +63,7 @@ from security import (
     decode_access_token,
     get_client_ip,
     hash_password,
+    mask_email,
     redact_secrets,
     validate_client_id,
     verify_password,
@@ -745,7 +746,10 @@ async def resend_verification(payload: ResendVerificationRequest, request: Reque
     if not sent:
         # SMTP credentials not configured or the upstream mail server rejected
         # the message. Do not pretend the email was sent.
-        logger.warning("Verification email not sent to %s: SMTP not configured or delivery failed", payload.email)
+        logger.warning(
+            "Verification email not sent to %s: SMTP not configured or delivery failed",
+            mask_email(payload.email),
+        )
         raise HTTPException(
             status_code=502,
             detail="Verification email could not be sent. Please try again later or contact support.",
