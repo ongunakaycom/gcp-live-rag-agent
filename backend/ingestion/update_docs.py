@@ -1,18 +1,25 @@
 """Quota-budgeted, incremental, resumable ingestion for the GCP docs RAG.
 
 Pipeline (free-tier friendly):
-    1. Discover Google Cloud documentation URLs + ``lastmod`` from the sitemap.
-    2. Skip fetching pages whose ``lastmod`` matches the indexed sync state
+    1. Discover Google Cloud documentation URLs + ``lastmod`` from the sitemap
+       via a Firestore-backed child-sitemap cache (avoids re-downloading ~GBs
+       of unchanged sitemap XML every run).
+    2. Curate the in-scope URL corpus to ``MAX_CORPUS_URLS`` (default 1000),
+       prioritizing high-value GCP/Kubernetes product docs while keeping
+       already-indexed URLs stable.
+    3. Skip fetching pages whose ``lastmod`` matches the indexed sync state
        (unless ``FORCE_REINDEX=true``).
-    3. Crawl changed/new pages (rate-limit friendly, full TLS verification).
-    4. Extract clean Markdown and hash the page content. Unchanged pages spend
+    4. Crawl changed/new pages (rate-limit friendly, full TLS verification).
+    5. Extract clean Markdown and hash the page content. Unchanged pages spend
        0 embedding calls.
-    5. Chunk the Markdown and diff chunk SHA-256 hashes: only new/modified
-       chunks call Gemini embeddings; unchanged chunks are reused, and
-       orphaned Firestore chunk documents are deleted.
-    6. Embed with ``gemini-embedding-001`` (768 dimensions) under a per-run
-       budget (default 750/day) so live user queries keep quota headroom.
-    7. Upsert Firestore chunks + per-URL sync state in ``rag_sync_state``.
+    6. Chunk the Markdown and diff chunk SHA-256 hashes: only new/modified
+       chunks call embeddings; unchanged chunks are reused, and orphaned
+       Firestore chunk documents are deleted.
+    7. Embed with Cloudflare Workers AI ``@cf/google/embeddinggemma-2``
+       (768 dimensions, free 10,000 Neurons/day allocation) under a per-run
+       budget so live user queries keep daily headroom.
+    8. Upsert Firestore chunks + per-URL sync state in ``rag_sync_state`` and
+       persist health/status snapshots in ``rag_sync_status``.
 
 Firestore chunk schema (must stay in sync with ``agent/rag_tool.py``):
     Collection: gcloud_docs
@@ -22,12 +29,22 @@ Firestore chunk schema (must stay in sync with ``agent/rag_tool.py``):
 Firestore sync-state schema:
     Collection: rag_sync_state (document id = sha256(url))
     Fields: url, sitemap_lastmod, content_hash, chunk_hashes, chunk_doc_ids,
-            last_checked_at, last_indexed_at, consecutive_failures
+            embedding_model, last_checked_at, last_indexed_at,
+            consecutive_failures
+
+Firestore sitemap cache schema:
+    Collection: rag_sitemap_cache (document id = sha256(child_sitemap_url))
+    Fields: url, lastmod, scope_signature, etag, http_last_modified,
+            fetched_at, entries
+
+Firestore health snapshot:
+    Collection: rag_sync_status, document ``current``
 
 Credentials are read from environment variables only:
     FIREBASE_CREDENTIALS_JSON  - service account JSON (string), or
     FIREBASE_CREDENTIALS_PATH  - path to the service account file
-    GEMINI_API_KEY             - key used for embedding generation
+    CLOUDFLARE_ACCOUNT_ID      - Cloudflare account id (Workers AI endpoint)
+    CLOUDFLARE_API_TOKEN       - Cloudflare API token with Workers AI Run
 """
 
 from __future__ import annotations
@@ -44,7 +61,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -54,10 +71,21 @@ import firebase_admin
 import requests
 from bs4 import BeautifulSoup
 from firebase_admin import credentials, firestore
-from google import genai
 from google.cloud.firestore_v1.vector import Vector
-from google.genai import types as genai_types
 from markdownify import markdownify as md
+
+try:
+    from ingestion.cf_embedding import (
+        DEFAULT_CLOUDFLARE_MODEL,
+        format_document_input,
+        request_embeddings,
+    )
+except ModuleNotFoundError:  # running as a script: python ingestion/update_docs.py
+    from cf_embedding import (  # type: ignore[no-redef]
+        DEFAULT_CLOUDFLARE_MODEL,
+        format_document_input,
+        request_embeddings,
+    )
 
 logging.basicConfig(
     level=logging.INFO,
@@ -98,6 +126,26 @@ CRAWL_PREFIXES = (
     "/docs",
 )
 
+# Ordered high-value product areas used to fill the curated corpus budget.
+# Earlier prefixes win when new URLs compete for scarce free-tier quota.
+CORE_PRODUCT_PRIORITY = (
+    "/kubernetes-engine",
+    "/run",
+    "/cloud-run",
+    "/compute",
+    "/storage",
+    "/cloud-sql",
+    "/iam",
+    "/secret-manager",
+    "/cloud-functions",
+    "/appengine",
+    "/alloydb",
+    "/kms",
+    "/gke",
+    "/cloud-build",
+    "/artifact-registry",
+)
+
 SKIP_PATTERNS = re.compile(
     r"(/signin|/login|/console|/terms|/policies|/privacy|/careers|/press|"
     r"/blog|/events|/reference/|/reference$|/apis/|"
@@ -119,6 +167,7 @@ DEFAULT_HEADERS = {
 }
 
 DEFAULT_MAX_PAGES = 200
+DEFAULT_MAX_CORPUS_URLS = 500
 DEFAULT_MAX_EMBEDDINGS_PER_RUN = 750
 DEFAULT_CRAWL_DELAY = 0.5
 DEFAULT_SITEMAP_WORKERS = 8
@@ -127,14 +176,18 @@ DEFAULT_MAX_EMBED_RETRIES = 4
 DEFAULT_BACKOFF_BASE = 2.0
 DEFAULT_BACKOFF_MAX = 30.0
 DEFAULT_HARD_FAILURE_THRESHOLD = 10
+DEFAULT_STALE_AFTER_DAYS = 14
 DEFAULT_NOT_FOUND_DELETE_AFTER = 3
 DEFAULT_CHUNK_SIZE = 1500
 DEFAULT_CHUNK_OVERLAP = 200
 DEFAULT_MIN_CONTENT_CHARS = 200
+DEFAULT_MAX_CACHED_SITEMAP_ENTRIES = 5000
 
 DEFAULT_COLLECTION = "gcloud_docs"
 DEFAULT_STATE_COLLECTION = "rag_sync_state"
-DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001"
+DEFAULT_SITEMAP_CACHE_COLLECTION = "rag_sitemap_cache"
+DEFAULT_STATUS_COLLECTION = "rag_sync_status"
+DEFAULT_EMBEDDING_MODEL = DEFAULT_CLOUDFLARE_MODEL
 DEFAULT_EMBEDDING_DIMENSIONS = 768
 
 
@@ -158,6 +211,7 @@ def _env_bool(name: str, default: bool) -> bool:
 @dataclass(frozen=True)
 class IngestionConfig:
     max_pages: int = DEFAULT_MAX_PAGES
+    max_corpus_urls: int = DEFAULT_MAX_CORPUS_URLS
     max_embeddings: int = DEFAULT_MAX_EMBEDDINGS_PER_RUN
     crawl_delay: float = DEFAULT_CRAWL_DELAY
     sitemap_workers: int = DEFAULT_SITEMAP_WORKERS
@@ -167,12 +221,15 @@ class IngestionConfig:
     backoff_max: float = DEFAULT_BACKOFF_MAX
     force: bool = False
     hard_failure_threshold: int = DEFAULT_HARD_FAILURE_THRESHOLD
+    stale_after_days: int = DEFAULT_STALE_AFTER_DAYS
     not_found_delete_after: int = DEFAULT_NOT_FOUND_DELETE_AFTER
     chunk_size: int = DEFAULT_CHUNK_SIZE
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP
     min_content_chars: int = DEFAULT_MIN_CONTENT_CHARS
     collection: str = DEFAULT_COLLECTION
     state_collection: str = DEFAULT_STATE_COLLECTION
+    sitemap_cache_collection: str = DEFAULT_SITEMAP_CACHE_COLLECTION
+    status_collection: str = DEFAULT_STATUS_COLLECTION
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
     embedding_dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS
     sitemap_index: str = SITEMAP_INDEX
@@ -181,6 +238,9 @@ class IngestionConfig:
     def from_env(cls) -> IngestionConfig:
         return cls(
             max_pages=max(0, _env_int("MAX_PAGES", DEFAULT_MAX_PAGES)),
+            max_corpus_urls=max(
+                0, _env_int("MAX_CORPUS_URLS", DEFAULT_MAX_CORPUS_URLS)
+            ),
             max_embeddings=max(
                 0, _env_int("MAX_EMBEDDINGS_PER_RUN", DEFAULT_MAX_EMBEDDINGS_PER_RUN)
             ),
@@ -203,6 +263,9 @@ class IngestionConfig:
                 0,
                 _env_int("HARD_FAILURE_THRESHOLD", DEFAULT_HARD_FAILURE_THRESHOLD),
             ),
+            stale_after_days=max(
+                1, _env_int("STALE_AFTER_DAYS", DEFAULT_STALE_AFTER_DAYS)
+            ),
             not_found_delete_after=max(
                 1,
                 _env_int("NOT_FOUND_DELETE_AFTER", DEFAULT_NOT_FOUND_DELETE_AFTER),
@@ -214,6 +277,12 @@ class IngestionConfig:
             or DEFAULT_COLLECTION,
             state_collection=os.getenv("SYNC_STATE_COLLECTION", "").strip()
             or DEFAULT_STATE_COLLECTION,
+            sitemap_cache_collection=os.getenv(
+                "SITEMAP_CACHE_COLLECTION", ""
+            ).strip()
+            or DEFAULT_SITEMAP_CACHE_COLLECTION,
+            status_collection=os.getenv("SYNC_STATUS_COLLECTION", "").strip()
+            or DEFAULT_STATUS_COLLECTION,
             embedding_model=os.getenv("EMBEDDING_MODEL", "").strip()
             or DEFAULT_EMBEDDING_MODEL,
             embedding_dimensions=max(
@@ -234,7 +303,7 @@ class EmbeddingBudgetReached(Exception):
 
 
 class DailyQuotaExceeded(Exception):
-    """The Gemini free-tier daily embedding quota has been exhausted."""
+    """The Workers AI free-tier daily allocation has been exhausted."""
 
 
 class EmbeddingTransientError(Exception):
@@ -272,6 +341,15 @@ class SyncStats:
     pending_total: int = 0
     embeddings_used: int = 0
     embedding_budget: int = DEFAULT_MAX_EMBEDDINGS_PER_RUN
+    corpus_limit: int = DEFAULT_MAX_CORPUS_URLS
+    corpus_urls: int = 0
+    indexed_pages: int = 0
+    never_indexed_pages: int = 0
+    stale_pages: int = 0
+    failing_pages: int = 0
+    stale_after_days: int = DEFAULT_STALE_AFTER_DAYS
+    sitemap_cached: int = 0
+    sitemap_fetched: int = 0
     stop_reason: str | None = None
 
 
@@ -290,16 +368,65 @@ def format_summary_table(stats: SyncStats) -> str:
         f"| Budget/Quota Deferred | {stats.budget_quota_deferred} |",
         f"| Hard Failures | {stats.hard_failures} |",
         "",
+        "### Corpus & Health",
+        "",
+        "| Metric | Value |",
+        "| --- | ---: |",
+        f"| Curated Corpus URLs (cap {stats.corpus_limit}) | {stats.corpus_urls} |",
+        f"| Indexed Pages | {stats.indexed_pages} |",
+        f"| Never Indexed (pending backfill) | {stats.never_indexed_pages} |",
+        f"| Stale Indexed Pages (>{stats.stale_after_days}d) | {stats.stale_pages} |",
+        f"| Failing Pages (consecutive failures) | {stats.failing_pages} |",
+        f"| Sitemap Cache Hits | {stats.sitemap_cached} |",
+        f"| Sitemap Child Fetches | {stats.sitemap_fetched} |",
+        "",
         f"- Stop reason: `{stats.stop_reason or 'completed'}`",
-        f"- Pages queued this run: {stats.pages_queued} / in-scope URLs: {stats.pending_total}",
+        f"- Pages queued this run: {stats.pages_queued} / curated corpus: {stats.pending_total}",
         f"- Embedding requests used: {stats.embeddings_used} / budget {stats.embedding_budget}",
     ]
+    warnings: list[str] = []
+    if stats.hard_failures > 0:
+        warnings.append(f"{stats.hard_failures} hard failure(s) this run")
+    if stats.stale_pages > 0:
+        warnings.append(
+            f"{stats.stale_pages} indexed page(s) not checked in "
+            f"{stats.stale_after_days}+ days"
+        )
+    if stats.failing_pages > 0:
+        warnings.append(f"{stats.failing_pages} page(s) have consecutive failures")
+    if warnings:
+        lines.extend(["", "**Warnings:** " + "; ".join(warnings) + "."])
     return "\n".join(lines) + "\n"
+
+
+def emit_health_annotations(stats: SyncStats) -> None:
+    """Emit GitHub Actions warning annotations for health regressions."""
+    if stats.hard_failures > 0:
+        print(
+            "::warning title=Docs sync failures::"
+            f"{stats.hard_failures} hard failure(s) this run "
+            f"(stop reason: {stats.stop_reason or 'completed'})",
+            flush=True,
+        )
+    if stats.stale_pages > 0:
+        print(
+            "::warning title=Docs sync staleness::"
+            f"{stats.stale_pages} indexed page(s) have not been checked in "
+            f"{stats.stale_after_days}+ days",
+            flush=True,
+        )
+    if stats.failing_pages > 0:
+        print(
+            "::warning title=Docs sync failing pages::"
+            f"{stats.failing_pages} page(s) currently have consecutive failures",
+            flush=True,
+        )
 
 
 def write_summary(stats: SyncStats) -> None:
     summary = format_summary_table(stats)
     log.info("Sync summary:\n%s", summary)
+    emit_health_annotations(stats)
     path = os.getenv("SYNC_SUMMARY_PATH", "").strip()
     if path:
         try:
@@ -414,10 +541,112 @@ def clean_url(url: str) -> str | None:
     return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
 
 
+def sitemap_cache_doc_id(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def sitemap_scope_signature() -> str:
+    return hashlib.sha256("|".join(CRAWL_PREFIXES).encode("utf-8")).hexdigest()[:16]
+
+
+def load_sitemap_cache(db: Any, config: IngestionConfig) -> dict[str, dict[str, Any]]:
+    """Load parsed child-sitemap cache documents from Firestore."""
+    if db is None:
+        return {}
+    cache: dict[str, dict[str, Any]] = {}
+    try:
+        for snapshot in db.collection(config.sitemap_cache_collection).stream():
+            data = snapshot.to_dict() or {}
+            url = data.get("url")
+            if isinstance(url, str) and url:
+                cache[url] = data
+    except Exception as error:  # noqa: BLE001 - cache read must not fail the sync
+        log.warning("Could not read sitemap cache: %s", error)
+    return cache
+
+
+def _add_cached_entries(
+    cache_doc: dict[str, Any], add_entry: Callable[[str, str | None], None]
+) -> int:
+    entries = cache_doc.get("entries")
+    if not isinstance(entries, list):
+        return 0
+    count = 0
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        loc = item.get("loc")
+        lastmod = item.get("lastmod")
+        if isinstance(loc, str):
+            add_entry(loc, lastmod if isinstance(lastmod, str) else None)
+            count += 1
+    return count
+
+
+def _cache_child_sitemap(
+    db: Any,
+    config: IngestionConfig,
+    child_url: str,
+    index_lastmod: str | None,
+    headers: dict[str, Any],
+    parsed_pages: list[tuple[str, str | None]],
+    fetched_at: str,
+) -> None:
+    if db is None:
+        return
+    filtered: dict[str, str | None] = {}
+    for raw_loc, page_lastmod in parsed_pages:
+        loc = clean_url(raw_loc)
+        if not loc:
+            continue
+        previous = filtered.get(loc)
+        if loc not in filtered or (
+            page_lastmod is not None and (previous is None or page_lastmod > previous)
+        ):
+            filtered[loc] = page_lastmod
+    if len(filtered) > DEFAULT_MAX_CACHED_SITEMAP_ENTRIES:
+        log.warning(
+            "Skipping sitemap cache write for %s (%d entries exceeds safe limit).",
+            child_url,
+            len(filtered),
+        )
+        return
+    normalized_headers = {str(k).lower(): v for k, v in (headers or {}).items()}
+    data: dict[str, Any] = {
+        "url": child_url,
+        "lastmod": index_lastmod,
+        "scope_signature": sitemap_scope_signature(),
+        "etag": normalized_headers.get("etag"),
+        "http_last_modified": normalized_headers.get("last-modified"),
+        "fetched_at": fetched_at,
+        "entries": [
+            {"loc": loc, "lastmod": page_lastmod}
+            for loc, page_lastmod in sorted(filtered.items())
+        ],
+    }
+    try:
+        (
+            db.collection(config.sitemap_cache_collection)
+            .document(sitemap_cache_doc_id(child_url))
+            .set(data)
+        )
+    except Exception as error:  # noqa: BLE001 - cache writes are best-effort
+        log.warning("Could not save sitemap cache for %s: %s", child_url, error)
+
+
 def collect_sitemap_entries(
-    session: requests.Session, config: IngestionConfig
+    session: Any,
+    config: IngestionConfig,
+    db: Any = None,
+    stats: SyncStats | None = None,
 ) -> dict[str, str | None]:
-    """Return in-scope URLs mapped to their latest sitemap ``lastmod``."""
+    """Return in-scope URLs mapped to their latest sitemap ``lastmod``.
+
+    Child sitemaps are cached in Firestore keyed by URL. When the sitemap
+    index reports the same ``lastmod`` (and the crawl scope has not changed),
+    the cached entries are reused without downloading the child sitemap again.
+    Conditional ``ETag`` / ``Last-Modified`` requests cover ``lastmod`` changes.
+    """
     log.info("Fetching sitemap index: %s", config.sitemap_index)
     response = session.get(config.sitemap_index, timeout=30)
     response.raise_for_status()
@@ -443,38 +672,183 @@ def collect_sitemap_entries(
     for loc, lastmod in pages:
         add_entry(loc, lastmod)
 
+    sitemap_cache = load_sitemap_cache(db, config)
+    scope_signature = sitemap_scope_signature()
     queue = list(children)
     processed = 0
     workers = max(1, config.sitemap_workers)
 
+    def valid_cache_doc(child_url: str) -> dict[str, Any] | None:
+        cached = sitemap_cache.get(child_url)
+        if (
+            cached
+            and cached.get("scope_signature") == scope_signature
+            and isinstance(cached.get("entries"), list)
+        ):
+            return cached
+        return None
+
     def fetch_child(
-        child_url: str,
-    ) -> tuple[str, bool, bytes | None, int | None, str | None]:
+        item: tuple[str, str | None, dict[str, Any] | None],
+    ) -> tuple[
+        str,
+        bool,
+        int | None,
+        bytes | None,
+        dict[str, Any],
+        str | None,
+        dict[str, Any] | None,
+        str | None,
+    ]:
+        child_url, index_lastmod, cached = item
+        request_headers: dict[str, str] = {}
+        if cached:
+            etag = cached.get("etag")
+            if isinstance(etag, str) and etag:
+                request_headers["If-None-Match"] = etag
+            last_modified = cached.get("http_last_modified")
+            if isinstance(last_modified, str) and last_modified:
+                request_headers["If-Modified-Since"] = last_modified
         try:
-            response = session.get(child_url, timeout=30)
-            if response.status_code != 200:
-                return child_url, False, None, response.status_code, None
-            return child_url, True, response.content, response.status_code, None
+            res = session.get(
+                child_url,
+                timeout=30,
+                headers=request_headers if request_headers else None,
+            )
+            headers = dict(getattr(res, "headers", None) or {})
+            if res.status_code == 304 and cached is not None:
+                return (
+                    child_url,
+                    True,
+                    304,
+                    None,
+                    headers,
+                    index_lastmod,
+                    cached,
+                    None,
+                )
+            if res.status_code != 200:
+                return (
+                    child_url,
+                    False,
+                    res.status_code,
+                    None,
+                    headers,
+                    index_lastmod,
+                    cached,
+                    None,
+                )
+            return (
+                child_url,
+                True,
+                200,
+                res.content,
+                headers,
+                index_lastmod,
+                cached,
+                None,
+            )
         except Exception as error:  # noqa: BLE001 - one bad sitemap must not stop the run
-            return child_url, False, None, None, str(error)
+            return (
+                child_url,
+                False,
+                None,
+                None,
+                {},
+                index_lastmod,
+                cached,
+                str(error),
+            )
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
         while queue:
-            batch = [queue.pop(0)[0] for _ in range(min(workers, len(queue)))]
-            results = list(executor.map(fetch_child, batch))
-            for child, ok, content, status, error in results:
-                processed += 1
-                if not ok:
-                    if error:
-                        log.warning("Sitemap failed (%s): %s", child, error)
-                    else:
-                        log.warning("Sitemap skipped (%s): %s", status, child)
+            batch = list(queue[:workers])
+            del queue[:workers]
+            pending: list[tuple[str, str | None, dict[str, Any] | None]] = []
+            for child_url, index_lastmod in batch:
+                cached = valid_cache_doc(child_url)
+                if (
+                    cached is not None
+                    and index_lastmod is not None
+                    and cached.get("lastmod") == index_lastmod
+                ):
+                    processed += 1
+                    if stats is not None:
+                        stats.sitemap_cached += 1
+                    _add_cached_entries(cached, add_entry)
                     continue
-                nested_children, child_pages = parse_sitemap_document(content or b"")
-                for nested, nested_lastmod in nested_children:
-                    queue.append((nested, nested_lastmod))
-                for loc, lastmod in child_pages:
-                    add_entry(loc, lastmod)
+                pending.append((child_url, index_lastmod, cached))
+
+            if pending:
+                fetched_at = datetime.now(UTC).isoformat()
+                for (
+                    child,
+                    ok,
+                    status,
+                    content,
+                    headers,
+                    index_lastmod,
+                    cached,
+                    error,
+                ) in executor.map(fetch_child, pending):
+                    processed += 1
+                    if ok and status == 304 and cached is not None:
+                        if stats is not None:
+                            stats.sitemap_cached += 1
+                        _add_cached_entries(cached, add_entry)
+                        if index_lastmod and index_lastmod != cached.get("lastmod"):
+                            normalized = {
+                                str(k).lower(): v for k, v in headers.items()
+                            }
+                            update: dict[str, Any] = {
+                                "url": child,
+                                "lastmod": index_lastmod,
+                                "fetched_at": fetched_at,
+                                "scope_signature": scope_signature,
+                            }
+                            if normalized.get("etag"):
+                                update["etag"] = normalized["etag"]
+                            if normalized.get("last-modified"):
+                                update["http_last_modified"] = normalized[
+                                    "last-modified"
+                                ]
+                            try:
+                                (
+                                    db.collection(config.sitemap_cache_collection)
+                                    .document(sitemap_cache_doc_id(child))
+                                    .set(update, merge=True)
+                                )
+                                cached.update(update)
+                            except Exception as cache_error:  # noqa: BLE001
+                                log.warning(
+                                    "Could not update sitemap cache %s: %s",
+                                    child,
+                                    cache_error,
+                                )
+                        continue
+                    if not ok:
+                        if error:
+                            log.warning("Sitemap failed (%s): %s", child, error)
+                        else:
+                            log.warning("Sitemap skipped (%s): %s", status, child)
+                        continue
+                    if stats is not None:
+                        stats.sitemap_fetched += 1
+                    nested_children, child_pages = parse_sitemap_document(content or b"")
+                    for nested, nested_lastmod in nested_children:
+                        queue.append((nested, nested_lastmod))
+                    for loc, lastmod in child_pages:
+                        add_entry(loc, lastmod)
+                    _cache_child_sitemap(
+                        db,
+                        config,
+                        child,
+                        index_lastmod,
+                        headers,
+                        child_pages,
+                        fetched_at,
+                    )
+
             if processed % 20 == 0 or not queue:
                 log.info(
                     "Sitemap progress: %d child sitemap(s), %d URL(s) collected",
@@ -579,18 +953,24 @@ def is_daily_quota_error(error: Exception) -> bool:
     text = str(error).lower()
     if "per day" in text or "perday" in text or "requests per day" in text:
         return True
-    if "daily quota" in text:
+    if "daily quota" in text or "daily request limit" in text:
+        return True
+    if "neuron" in text and ("daily" in text or "free allocation" in text):
+        return True
+    if "free allocation" in text and ("used up" in text or "exhausted" in text):
         return True
     return "quota exceeded" in text and bool(re.search(r"retry in \d+h", text))
 
 
-class GeminiEmbedder:
-    """Single-chunk Gemini embedder with pacing, retries and a hard budget."""
+class CloudflareEmbedder:
+    """Chunk embedder backed by Cloudflare Workers AI with pacing, retries and budget."""
 
     def __init__(
         self,
-        client: Any,
+        session: Any,
         *,
+        account_id: str = "",
+        api_token: str = "",
         model: str = DEFAULT_EMBEDDING_MODEL,
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
         max_embeddings: int = DEFAULT_MAX_EMBEDDINGS_PER_RUN,
@@ -598,11 +978,14 @@ class GeminiEmbedder:
         max_retries: int = DEFAULT_MAX_EMBED_RETRIES,
         backoff_base: float = DEFAULT_BACKOFF_BASE,
         backoff_max: float = DEFAULT_BACKOFF_MAX,
+        timeout: int = 30,
         sleep_fn: Callable[[float], None] = time.sleep,
         monotonic_fn: Callable[[], float] = time.monotonic,
         rand_fn: Callable[[], float] = random.random,
     ) -> None:
-        self.client = client
+        self.session = session
+        self.account_id = account_id
+        self.api_token = api_token
         self.model = model
         self.dimensions = dimensions
         self.max_embeddings = max(0, max_embeddings)
@@ -610,6 +993,7 @@ class GeminiEmbedder:
         self.max_retries = max(0, max_retries)
         self.backoff_base = max(0.0, backoff_base)
         self.backoff_max = max(0.0, backoff_max)
+        self.timeout = timeout
         self.sleep_fn = sleep_fn
         self.monotonic_fn = monotonic_fn
         self.rand_fn = rand_fn
@@ -642,26 +1026,31 @@ class GeminiEmbedder:
             self._pace()
             self.used += 1
             try:
-                response = self.client.models.embed_content(
+                vectors = request_embeddings(
+                    self.session,
+                    account_id=self.account_id,
+                    api_token=self.api_token,
                     model=self.model,
-                    contents=text,
-                    config=genai_types.EmbedContentConfig(
-                        task_type="RETRIEVAL_DOCUMENT",
-                        output_dimensionality=self.dimensions,
-                    ),
+                    inputs=[text],
+                    dimensions=self.dimensions,
+                    timeout=self.timeout,
                 )
-                values = list(response.embeddings[0].values)
+                values = vectors[0] if vectors else []
                 if not values:
                     raise EmbeddingFailed("Embedding service returned an empty vector.")
                 self.successful += 1
                 return values
             except (EmbeddingFailed, DailyQuotaExceeded, EmbeddingBudgetReached):
                 raise
-            except Exception as error:  # classify provider errors
+            except Exception as error:  # classify provider/network errors
                 if is_daily_quota_error(error):
                     raise DailyQuotaExceeded(str(error)) from error
                 code = _error_code(error)
-                transient = code == 429 or (code is not None and 500 <= code <= 599)
+                transient = (
+                    isinstance(error, requests.RequestException)
+                    or code == 429
+                    or (code is not None and 500 <= code <= 599)
+                )
                 if transient and attempt < self.max_retries:
                     delay = min(self.backoff_max, self.backoff_base * (2**attempt))
                     delay *= 0.5 + self.rand_fn()
@@ -775,6 +1164,158 @@ def select_queue(
 
 
 # ---------------------------------------------------------------------------
+# Corpus curation, health and status
+# ---------------------------------------------------------------------------
+
+
+def _priority_index(url: str) -> int:
+    path = urlparse(url).path
+    for index, prefix in enumerate(CORE_PRODUCT_PRIORITY):
+        if path.startswith(prefix):
+            return index
+    return len(CORE_PRODUCT_PRIORITY)
+
+
+def _url_depth(url: str) -> int:
+    return urlparse(url).path.rstrip("/").count("/")
+
+
+def curate_entries(
+    entries: dict[str, str | None],
+    states: dict[str, dict[str, Any]],
+    config: IngestionConfig,
+) -> dict[str, str | None]:
+    """Cap the corpus while keeping indexed URLs and high-value products first.
+
+    Already-indexed URLs are retained first (ordered by core-product priority,
+    then page depth). Remaining slots are filled round-robin across product
+    priority buckets, shallow pages first, so new quota is spread across the
+    most important documentation areas.
+    """
+    limit = max(0, config.max_corpus_urls)
+    if limit == 0:
+        return {}
+    if len(entries) <= limit:
+        return dict(entries)
+
+    indexed: list[str] = []
+    fresh_buckets: dict[int, list[str]] = {}
+    for url in entries:
+        state = states.get(url)
+        if state and state.get("content_hash"):
+            indexed.append(url)
+        else:
+            fresh_buckets.setdefault(_priority_index(url), []).append(url)
+
+    indexed.sort(key=lambda url: (_priority_index(url), _url_depth(url), url))
+    for bucket in fresh_buckets.values():
+        bucket.sort(key=lambda url: (_url_depth(url), url))
+
+    selected: list[str] = indexed[:limit]
+    remaining = limit - len(selected)
+    if remaining > 0:
+        bucket_order = sorted(fresh_buckets)
+        positions = {key: 0 for key in bucket_order}
+        while remaining > 0:
+            progressed = False
+            for key in bucket_order:
+                bucket = fresh_buckets[key]
+                position = positions[key]
+                if position >= len(bucket):
+                    continue
+                selected.append(bucket[position])
+                positions[key] = position + 1
+                remaining -= 1
+                progressed = True
+                if remaining == 0:
+                    break
+            if not progressed:
+                break
+    return {url: entries[url] for url in selected}
+
+
+def _parse_iso_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def compute_corpus_health(
+    entries: dict[str, str | None],
+    states: dict[str, dict[str, Any]],
+    *,
+    now: datetime,
+    stale_after_days: int,
+) -> dict[str, int]:
+    """Summarize indexed, never-indexed, stale and failing pages."""
+    cutoff = now - timedelta(days=max(1, stale_after_days))
+    indexed = 0
+    stale = 0
+    failing = 0
+    for state in states.values():
+        if int(state.get("consecutive_failures") or 0) > 0:
+            failing += 1
+        if not state.get("content_hash"):
+            continue
+        indexed += 1
+        checked = _parse_iso_timestamp(state.get("last_checked_at"))
+        if checked is None or checked < cutoff:
+            stale += 1
+    never_indexed = 0
+    for url in entries:
+        state = states.get(url)
+        if not (state and state.get("content_hash")):
+            never_indexed += 1
+    return {
+        "indexed_pages": indexed,
+        "never_indexed_pages": never_indexed,
+        "stale_pages": stale,
+        "failing_pages": failing,
+    }
+
+
+def save_sync_status(
+    db: Any, config: IngestionConfig, stats: SyncStats, *, now: str
+) -> None:
+    """Persist the latest sync health snapshot as standalone document ``current``."""
+    if db is None:
+        return
+    payload = {
+        "updated_at": now,
+        "pages_checked": stats.pages_checked,
+        "unchanged_skipped": stats.unchanged_skipped,
+        "updated": stats.updated,
+        "new_chunks_embedded": stats.new_chunks_embedded,
+        "orphan_chunks_deleted": stats.orphan_chunks_deleted,
+        "budget_quota_deferred": stats.budget_quota_deferred,
+        "hard_failures": stats.hard_failures,
+        "pages_queued": stats.pages_queued,
+        "corpus_urls": stats.corpus_urls,
+        "corpus_limit": stats.corpus_limit,
+        "indexed_pages": stats.indexed_pages,
+        "never_indexed_pages": stats.never_indexed_pages,
+        "stale_pages": stats.stale_pages,
+        "failing_pages": stats.failing_pages,
+        "stale_after_days": stats.stale_after_days,
+        "sitemap_cached": stats.sitemap_cached,
+        "sitemap_fetched": stats.sitemap_fetched,
+        "embeddings_used": stats.embeddings_used,
+        "embedding_budget": stats.embedding_budget,
+        "stop_reason": stats.stop_reason,
+    }
+    try:
+        db.collection(config.status_collection).document("current").set(payload)
+    except Exception as error:  # noqa: BLE001 - status persistence is best-effort
+        log.warning("Could not persist sync status: %s", error)
+
+
+# ---------------------------------------------------------------------------
 # Page indexing (chunk diff + reuse + orphan cleanup)
 # ---------------------------------------------------------------------------
 
@@ -792,7 +1333,7 @@ class PageIndexResult:
 
 def upsert_page(
     db: Any,
-    embedder: GeminiEmbedder,
+    embedder: CloudflareEmbedder,
     url: str,
     title: str,
     markdown: str,
@@ -861,7 +1402,7 @@ def upsert_page(
             hash_to_docs[content_hash].append(payload)
             reused += 1
         else:
-            vector = embedder.embed(chunk)
+            vector = embedder.embed(format_document_input(title, chunk))
             payload = {
                 "url": url,
                 "title": title,
@@ -928,7 +1469,8 @@ def _handle_not_found(
     state: dict[str, Any] | None,
     now: str,
     stats: SyncStats,
-) -> None:
+) -> bool:
+    """Record a 404/410; delete stale chunks after consecutive failures."""
     failures = int((state or {}).get("consecutive_failures", 0)) + 1
     if state is not None and failures >= config.not_found_delete_after:
         collection = db.collection(config.collection)
@@ -943,19 +1485,20 @@ def _handle_not_found(
             failures,
             url,
         )
-    else:
-        _merge_state(
-            db,
-            config,
-            url,
-            {"last_checked_at": now, "consecutive_failures": failures},
-        )
-        log.warning(
-            "Page not found (%d/%d): %s",
-            failures,
-            config.not_found_delete_after,
-            url,
-        )
+        return True
+    _merge_state(
+        db,
+        config,
+        url,
+        {"last_checked_at": now, "consecutive_failures": failures},
+    )
+    log.warning(
+        "Page not found (%d/%d): %s",
+        failures,
+        config.not_found_delete_after,
+        url,
+    )
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -966,7 +1509,7 @@ def _handle_not_found(
 def run_sync(
     session: requests.Session,
     db: Any,
-    embedder: GeminiEmbedder,
+    embedder: CloudflareEmbedder,
     entries: dict[str, str | None],
     config: IngestionConfig,
     *,
@@ -977,9 +1520,13 @@ def run_sync(
         now_fn = lambda: datetime.now(UTC).isoformat()
     stats = stats or SyncStats()
     stats.embedding_budget = embedder.max_embeddings
-    stats.pending_total = len(entries)
+    stats.corpus_limit = config.max_corpus_urls
+    stats.stale_after_days = config.stale_after_days
 
     states = load_sync_states(db, config)
+    entries = curate_entries(entries, states, config)
+    stats.corpus_urls = len(entries)
+    stats.pending_total = len(entries)
     queue = select_queue(entries, states, config)
     stats.pages_queued = len(queue)
     total = len(queue)
@@ -1003,6 +1550,7 @@ def run_sync(
             if (
                 not config.force
                 and state is not None
+                and state.get("embedding_model") == config.embedding_model
                 and state.get("content_hash")
                 and lastmod
                 and state.get("sitemap_lastmod") == lastmod
@@ -1013,6 +1561,12 @@ def run_sync(
                     url,
                     {"last_checked_at": now, "consecutive_failures": 0},
                 )
+                states[url] = {
+                    **state,
+                    "url": url,
+                    "last_checked_at": now,
+                    "consecutive_failures": 0,
+                }
                 stats.pages_checked += 1
                 stats.unchanged_skipped += 1
                 continue
@@ -1022,13 +1576,34 @@ def run_sync(
                     session, url, min_content_chars=config.min_content_chars
                 )
             except PageNotFoundError:
-                _handle_not_found(db, config, url, state, now, stats)
+                removed = _handle_not_found(db, config, url, state, now, stats)
+                if removed:
+                    states.pop(url, None)
+                else:
+                    states[url] = {
+                        **(state or {}),
+                        "url": url,
+                        "last_checked_at": now,
+                        "consecutive_failures": int(
+                            (state or {}).get("consecutive_failures") or 0
+                        )
+                        + 1,
+                    }
                 stats.pages_checked += 1
                 stats.hard_failures += 1
                 continue
             except Exception as error:  # noqa: BLE001 - keep the run going
                 log.warning("Fetch failed: %s (%s)", url, error)
                 _record_failure(db, config, url, state, now)
+                states[url] = {
+                    **(state or {}),
+                    "url": url,
+                    "last_checked_at": now,
+                    "consecutive_failures": int(
+                        (state or {}).get("consecutive_failures") or 0
+                    )
+                    + 1,
+                }
                 stats.pages_checked += 1
                 stats.hard_failures += 1
                 continue
@@ -1036,13 +1611,18 @@ def run_sync(
             if fetched is None:
                 if state is not None:
                     _merge_state(db, config, url, {"last_checked_at": now})
+                    states[url] = {**state, "url": url, "last_checked_at": now}
                 stats.pages_checked += 1
                 stats.unchanged_skipped += 1
                 continue
 
             title, markdown = fetched
             content_hash = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
-            if state is not None and state.get("content_hash") == content_hash:
+            if (
+                state is not None
+                and state.get("embedding_model") == config.embedding_model
+                and state.get("content_hash") == content_hash
+            ):
                 fields: dict[str, Any] = {
                     "last_checked_at": now,
                     "consecutive_failures": 0,
@@ -1050,6 +1630,7 @@ def run_sync(
                 if lastmod:
                     fields["sitemap_lastmod"] = lastmod
                 _merge_state(db, config, url, fields)
+                states[url] = {**state, "url": url, **fields}
                 stats.pages_checked += 1
                 stats.unchanged_skipped += 1
                 continue
@@ -1083,6 +1664,15 @@ def run_sync(
                 )
                 log.error("Indexing failed for %s: %s", url, error)
                 _record_failure(db, config, url, state, now)
+                states[url] = {
+                    **(state or {}),
+                    "url": url,
+                    "last_checked_at": now,
+                    "consecutive_failures": int(
+                        (state or {}).get("consecutive_failures") or 0
+                    )
+                    + 1,
+                }
                 stats.pages_checked += 1
                 stats.hard_failures += 1
                 continue
@@ -1105,6 +1695,7 @@ def run_sync(
                 "chunk_doc_ids": result.chunk_doc_ids,
                 "last_checked_at": now,
                 "last_indexed_at": now,
+                "embedding_model": config.embedding_model,
                 "consecutive_failures": 0,
             }
             _save_state(db, config, url, new_state, merge=False)
@@ -1131,6 +1722,21 @@ def run_sync(
 
     stats.stop_reason = stop_reason
     stats.embeddings_used = embedder.used
+    health_now = _parse_iso_timestamp(now_fn()) or datetime.now(UTC)
+    health = compute_corpus_health(
+        entries,
+        states,
+        now=health_now,
+        stale_after_days=config.stale_after_days,
+    )
+    stats.indexed_pages = health["indexed_pages"]
+    stats.never_indexed_pages = health["never_indexed_pages"]
+    stats.stale_pages = health["stale_pages"]
+    stats.failing_pages = health["failing_pages"]
+    stats.corpus_limit = config.max_corpus_urls
+    stats.stale_after_days = config.stale_after_days
+    stats.corpus_urls = len(entries)
+    save_sync_status(db, config, stats, now=health_now.isoformat())
     return stats
 
 
@@ -1161,15 +1767,23 @@ def main() -> None:
     try:
         config = IngestionConfig.from_env()
         stats.embedding_budget = config.max_embeddings
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        if not api_key:
-            log.error("GEMINI_API_KEY is not set. Aborting.")
+        stats.corpus_limit = config.max_corpus_urls
+        stats.stale_after_days = config.stale_after_days
+        account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+        if not account_id or not api_token:
+            log.error(
+                "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are not set. Aborting."
+            )
             exit_code = 1
         else:
             db = init_firestore()
-            client = genai.Client(api_key=api_key)
-            embedder = GeminiEmbedder(
-                client,
+            session = requests.Session()
+            session.headers.update(DEFAULT_HEADERS)
+            embedder = CloudflareEmbedder(
+                session,
+                account_id=account_id,
+                api_token=api_token,
                 model=config.embedding_model,
                 dimensions=config.embedding_dimensions,
                 max_embeddings=config.max_embeddings,
@@ -1178,15 +1792,14 @@ def main() -> None:
                 backoff_base=config.backoff_base,
                 backoff_max=config.backoff_max,
             )
-            session = requests.Session()
-            session.headers.update(DEFAULT_HEADERS)
 
-            entries = collect_sitemap_entries(session, config)
+            entries = collect_sitemap_entries(session, config, db=db, stats=stats)
             log.info("URLs in scope: %d", len(entries))
             if not entries:
                 log.error("No in-scope documentation URLs found in the sitemap.")
                 stats.hard_failures += 1
                 exit_code = 1
+                save_sync_status(db, config, stats, now=datetime.now(UTC).isoformat())
             else:
                 stats = run_sync(session, db, embedder, entries, config, stats=stats)
                 exit_code = determine_exit_code(stats, config)

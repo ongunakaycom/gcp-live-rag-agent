@@ -1,11 +1,10 @@
 # Runtime versions verified together (pip check clean) on Python 3.11/3.13.
-# google-genai is used only for the isolated RAG embedding path
-# (gemini-embedding-001); chat/completion is served by Groq.
+# google-genai is no longer required; RAG embeddings use Cloudflare Workers AI
+# over plain HTTPS (requests) and chat/completion is served by Groq.
 fastapi==0.168.1
 uvicorn[standard]==0.57.0
 google-auth==2.63.7
 pydantic==2.14.4
-google-genai==1.75.0
 firebase-admin==7.8.0
 google-cloud-firestore==2.34.3
 requests==2.34.2
@@ -17,5 +16,5 @@ cryptography==51.0.1
 bcrypt==5.1.0
 PyJWT==2.15.1
 groq==1.7.0
-# httpcore2 (transitive via firebase-admin/google-genai) requires h11>=0.16.
+# httpcore2 (transitive via firebase-admin) requires h11>=0.16.
 h11>=0.16

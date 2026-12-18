@@ -1,7 +1,4 @@
-# Daily documentation sync: incremental crawl + quota-budgeted embed + upsert.
-# Runs daily at 03:17 UTC (off-minute to reduce GitHub scheduler delay) and on
-# demand via workflow_dispatch. Uses the free-tier Gemini embedding quota with
-# a per-run budget so live user RAG queries keep daily headroom.
+# Quota-budgeted incremental resumable RAG docs sync (Cloudflare free tier).
 name: Sync GCP Documentation
 
 on:
@@ -10,11 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       max_pages:
-        description: "Maximum documentation pages to process this run"
+        description: "Maximum curated documentation pages to process this run"
         required: false
         default: "200"
+      max_corpus_urls:
+        description: "Maximum curated corpus URLs (high-value core products)"
+        required: false
+        default: "500"
       max_embeddings:
-        description: "Maximum Gemini embedding requests this run (free-tier budget)"
+        description: "Maximum Workers AI embedding calls this run (per-run budget)"
         required: false
         default: "750"
 
@@ -49,9 +50,12 @@ jobs:
         working-directory: backend
         env:
           FIREBASE_CREDENTIALS_JSON: ${{ secrets.FIREBASE_CREDENTIALS_JSON }}
-          GEMINI_API_KEY: ${{ secrets.SERVER_DEMO_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MAX_PAGES: ${{ github.event.inputs.max_pages || '200' }}
+          MAX_CORPUS_URLS: ${{ github.event.inputs.max_corpus_urls || '500' }}
           MAX_EMBEDDINGS_PER_RUN: ${{ github.event.inputs.max_embeddings || '750' }}
+          STALE_AFTER_DAYS: "14"
           CRAWL_DELAY: "0.5"
           SITEMAP_WORKERS: "8"
           EMBED_RPM: "60"

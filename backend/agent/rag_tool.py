@@ -9,12 +9,14 @@ population by ``backend/ingestion/update_docs.py``):
         url              - source documentation URL
         title            - page title
         embedding        - vector field (768 dims, DistanceMeasure.COSINE)
-        embedding_model  - model used to build the embedding (gemini-embedding-001)
+        embedding_model  - model used to build the embedding (@cf/google/embeddinggemma-2)
         chunk_index      - position of the chunk inside its page
         content_sha256   - hash of the chunk content (change detection)
         updated_at       - ISO-8601 timestamp of the last write
 
-Embeddings use ``gemini-embedding-001`` truncated to 768 dimensions with ``GEMINI_API_KEY`` (isolated from chat inference which uses Groq).
+Embeddings use Cloudflare Workers AI ``@cf/google/embeddinggemma-2`` at 768
+dimensions with ``CLOUDFLARE_ACCOUNT_ID`` / ``CLOUDFLARE_API_TOKEN`` (isolated
+from chat inference which uses Groq).
 
 Only read-only access is performed here: the agent can search, never write.
 """
@@ -29,11 +31,17 @@ from pathlib import Path
 from typing import Any
 
 import firebase_admin
+import requests
 from firebase_admin import credentials, firestore
-from google import genai
 from google.cloud.firestore_v1.base_vector_query import DistanceMeasure
 from google.cloud.firestore_v1.vector import Vector
-from google.genai import types as genai_types
+
+from ingestion.cf_embedding import (
+    DEFAULT_CLOUDFLARE_DIMENSIONS,
+    DEFAULT_CLOUDFLARE_MODEL,
+    format_query_input,
+    request_embeddings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +51,10 @@ logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = os.getenv("FIRESTORE_COLLECTION", "gcloud_docs")
 VECTOR_FIELD = os.getenv("FIRESTORE_VECTOR_FIELD", "embedding")
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001")
-EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "768"))
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", DEFAULT_CLOUDFLARE_MODEL)
+EMBEDDING_DIMENSIONS = int(
+    os.getenv("EMBEDDING_DIMENSIONS", str(DEFAULT_CLOUDFLARE_DIMENSIONS))
+)
 
 CONTENT_FIELD = "content"
 URL_FIELD = "url"
@@ -92,25 +102,37 @@ def _firestore_client() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Query embedding (Isolated Gemini embedding step)
+# Query embedding (isolated Cloudflare Workers AI step)
 # ---------------------------------------------------------------------------
 
-def embed_query(query: str, embedding_api_key: str | None = None) -> list[float]:
-    """Embed the query with gemini-embedding-001 using GEMINI_API_KEY."""
-    key = (embedding_api_key or os.getenv("GEMINI_API_KEY") or "").strip()
-    if not key:
-        raise RuntimeError("No embedding API key configured (set GEMINI_API_KEY).")
+def embed_query(
+    query: str,
+    *,
+    account_id: str | None = None,
+    api_token: str | None = None,
+) -> list[float]:
+    """Embed the query with Cloudflare ``embeddinggemma-2`` (same model as sync)."""
+    resolved_account = (
+        account_id or os.getenv("CLOUDFLARE_ACCOUNT_ID") or ""
+    ).strip()
+    resolved_token = (
+        api_token or os.getenv("CLOUDFLARE_API_TOKEN") or ""
+    ).strip()
+    if not resolved_account or not resolved_token:
+        raise RuntimeError(
+            "No Cloudflare embedding credentials configured "
+            "(set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)."
+        )
 
-    client = genai.Client(api_key=key)
-    response = client.models.embed_content(
+    vectors = request_embeddings(
+        requests.Session(),
+        account_id=resolved_account,
+        api_token=resolved_token,
         model=EMBEDDING_MODEL,
-        contents=query,
-        config=genai_types.EmbedContentConfig(
-            task_type="RETRIEVAL_QUERY",
-            output_dimensionality=EMBEDDING_DIMENSIONS,
-        ),
+        inputs=[format_query_input(query)],
+        dimensions=EMBEDDING_DIMENSIONS,
     )
-    values = list(response.embeddings[0].values)
+    values = vectors[0] if vectors else []
     if not values:
         raise RuntimeError("Embedding service returned an empty vector.")
     return values
@@ -137,7 +159,7 @@ def get_firestore_client() -> Any:
     return _firestore_client()
 
 
-def search_firestore(query: str, embedding_api_key: str | None = None, top_k: int = TOP_K) -> str:
+def search_firestore(query: str, top_k: int = TOP_K) -> str:
     """Run a COSINE ``find_nearest`` query and render hits as Markdown."""
     query = (query or "").strip()[:MAX_QUERY_CHARS]
     if not query:
@@ -145,7 +167,7 @@ def search_firestore(query: str, embedding_api_key: str | None = None, top_k: in
 
     db = _firestore_client()
     collection = db.collection(COLLECTION_NAME)
-    query_vector = embed_query(query, embedding_api_key)
+    query_vector = embed_query(query)
 
     vector_query = collection.find_nearest(
         vector_field=VECTOR_FIELD,
@@ -181,10 +203,10 @@ def search_firestore(query: str, embedding_api_key: str | None = None, top_k: in
     )
 
 
-def search_gcp_documentation(query: str, embedding_api_key: str | None = None) -> str:
+def search_gcp_documentation(query: str) -> str:
     """Search the official Google Cloud & Kubernetes documentation knowledge base."""
     try:
-        return search_firestore(query, embedding_api_key)
+        return search_firestore(query)
     except Exception as error:  # noqa: BLE001
         logger.warning("RAG search failed: %s", error)
         return (
@@ -193,12 +215,12 @@ def search_gcp_documentation(query: str, embedding_api_key: str | None = None) -
         )
 
 
-def make_rag_tool(embedding_api_key: str | None = None):
-    """Bind an embedding API key so the RAG search tool can embed queries."""
+def make_rag_tool():
+    """Return the RAG search tool callable bound to the Cloudflare config."""
 
     def search_docs(query: str) -> str:
         """Search the official Google Cloud & Kubernetes documentation."""
-        return search_gcp_documentation(query, embedding_api_key)
+        return search_gcp_documentation(query)
 
     search_docs.__name__ = "search_gcp_documentation"
     return search_docs

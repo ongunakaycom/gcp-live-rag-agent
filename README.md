@@ -4,7 +4,7 @@
 [![Sync GCP Documentation](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml/badge.svg)](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Groq](https://img.shields.io/badge/LLM-Groq-4285F4?logo=groq&logoColor=white)](https://groq.com/)
-[![Gemini Embeddings](https://img.shields.io/badge/Embeddings-gemini--embedding--001-8E75B2?logo=google&logoColor=white)](https://deepmind.google/technologies/gemini/)
+[![Cloudflare Embeddings](https://img.shields.io/badge/Embeddings-embeddinggemma--2-F38020?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/)
 [![Firestore](https://img.shields.io/badge/Firestore-Vector%20Search-FFA000?logo=firebase&logoColor=white)](https://firebase.google.com/docs/firestore)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js](https://img.shields.io/badge/Next.js-14%20App%20Router-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
@@ -20,8 +20,9 @@ grounded in the **official cloud.google.com documentation**, complete with sourc
 links and copy-ready `gcloud` / `kubectl` / YAML snippets.
 
 Built with **Groq** (chat/completion), **Firebase Firestore Vector Search**,
-**FastAPI** and **Next.js + Tailwind CSS**. Google **Gemini** (`gemini-embedding-001`)
-is used only for the isolated RAG query-embedding path — never for chat.
+**FastAPI** and **Next.js + Tailwind CSS**. **Cloudflare Workers AI**
+(`@cf/google/embeddinggemma-2`) is used only for the isolated RAG
+embedding path — never for chat.
 
 Ships with **mandatory email verification** (no authenticated access until the
 address is verified), **transactional email via Google Workspace SMTP**, and a
@@ -52,8 +53,10 @@ address is verified), **transactional email via Google Workspace SMTP**, and a
   frontend renders a "Continue with Google" button when
   `NEXT_PUBLIC_GOOGLE_CLIENT_ID` is set.
 - **Self-updating knowledge base** — a quota-budgeted GitHub Action
-  incrementally re-crawls, re-embeds only changed chunks and upserts
-  documentation pages into Firestore daily (resumable across free-tier runs).
+  incrementally re-crawls a curated corpus (up to 500 high-value GCP/Kubernetes
+  URLs), caches child sitemaps in Firestore, re-embeds only changed chunks and
+  upserts documentation pages into Firestore daily (resumable across runs), with
+  staleness/failure health snapshots.
 - **Developer-grade UI** — dark, Linear/Vercel-style chat with Markdown, syntax
   highlighting, one-click code copy and a server wake-up indicator.
 
@@ -68,9 +71,10 @@ flowchart LR
     API -->|quota check| QL[Quota Service<br/>3/user day, 15/IP day, 150 global day]
     API -->|chat completion| GQ[Groq API<br/>openai/gpt-oss-20b]
     GQ -->|system instruction + message| API
-    API -->|embed query| GEM[Gemini API<br/>gemini-embedding-001]
-    GEM -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
-    GHA[GitHub Actions<br/>sync_docs.yml daily] -->|incremental crawl + budgeted embed + upsert| FS
+    API -->|embed query| CF[Cloudflare Workers AI<br/>embeddinggemma-2, 768d]
+    CF -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
+    GHA[GitHub Actions<br/>sync_docs.yml daily] -->|curated crawl + budgeted embed| CF
+    GHA -->|incremental upsert + sync state/status| FS
     GHA[GitHub Actions<br/>ci.yml on push] -->|pytest backend| T[Test results]
     API -->|grounded Markdown<br/>+ Sources| U
     SMTP[Google Workspace SMTP<br/>smtp.gmail.com:587] -->|verify + admin notify| API
@@ -79,25 +83,38 @@ flowchart LR
 ### Data pipeline
 
 1. **Crawl** — `backend/ingestion/update_docs.py` reads the `cloud.google.com`
-   sitemap index, filters to GCP/Kubernetes product areas and downloads pages
-   with polite delays and full TLS certificate verification.
-2. **Incremental skip** — per-URL sync metadata in `rag_sync_state` stores
-   `lastmod`, page content hash and chunk hashes. Pages whose sitemap `lastmod`
-   matches are skipped without fetching; pages whose cleaned Markdown hash is
-   unchanged spend **0 embedding calls**.
-3. **Extract** — HTML is stripped down to clean, LLM-friendly Markdown
+   sitemap index, filters to GCP/Kubernetes product areas and caches parsed
+   child sitemaps in `rag_sitemap_cache` (reused on matching index `lastmod`
+   and conditional `ETag`/`Last-Modified` `304` responses) so daily runs do not
+   redownload gigabytes of unchanged sitemap XML. Pages are fetched with polite
+   delays and full TLS certificate verification.
+2. **Curate** — the in-scope corpus is capped at `MAX_CORPUS_URLS` (default
+   `500`). Already-indexed URLs are retained first, then remaining slots are
+   filled round-robin across high-value products (GKE, Cloud Run, Compute,
+   Storage, Cloud SQL, IAM, Secret Manager, …), shallow pages first.
+3. **Incremental skip** — per-URL sync metadata in `rag_sync_state` stores
+   `lastmod`, embedding model, page content hash and chunk hashes. Pages whose
+   sitemap `lastmod` matches (with the same embedding model) are skipped without
+   fetching; pages whose cleaned Markdown hash is unchanged spend **0 embedding
+   calls**.
+4. **Extract** — HTML is stripped down to clean, LLM-friendly Markdown
    (BeautifulSoup + markdownify), skipping short and non-English pages.
-4. **Chunk & diff** — Markdown is split into overlapping ~1500-character chunks.
+5. **Chunk & diff** — Markdown is split into overlapping ~1500-character chunks.
    Only new/modified chunks are embedded; unchanged chunks are reused (even if
    shifted) and orphaned chunk documents from previous versions are deleted.
-5. **Quota-budgeted embed** — chunks are embedded with `gemini-embedding-001`
-   (768 dimensions) under `MAX_EMBEDDINGS_PER_RUN` (default `750`, leaving daily
-   headroom for live user RAG queries on the shared 1000/day free tier), gentle
-   RPM pacing and exponential backoff/jitter on transient `429`/`5xx` errors.
-   Reaching the budget or daily quota checkpoints cleanly and resumes next run.
-6. **Queue & upsert** — never-indexed URLs go first, then changed `lastmod`,
+6. **Budgeted embed** — chunks are embedded with Cloudflare Workers AI
+   `@cf/google/embeddinggemma-2` (768 dimensions, free 10,000 Neurons/day ≈ 65M
+   tokens/day) using the model's `title: … | text: …` document prefix under
+   `MAX_EMBEDDINGS_PER_RUN` (default `750`), gentle RPM pacing and
+   exponential backoff/jitter on transient `429`/`5xx` errors. Reaching the
+   budget or daily quota checkpoints cleanly and resumes next run.
+7. **Queue & upsert** — never-indexed URLs go first, then changed `lastmod`,
    then oldest `last_checked_at`; chunks are written to `gcloud_docs` and URLs
    returning `404`/`410` for 3 consecutive runs have stale chunks removed.
+8. **Health** — each run persists a `rag_sync_status/current` snapshot
+   (indexed, never-indexed, stale > 14 days, failing pages, sitemap cache
+   hits/fetches) and emits GitHub Actions warning annotations for staleness,
+   failing pages and excessive hard failures.
 
 ### Firestore schema
 
@@ -108,7 +125,7 @@ Chunk collection `gcloud_docs`:
 | `url`             | `string`        | Source documentation URL               |
 | `title`           | `string`        | Page title                             |
 | `content`         | `string`        | Markdown chunk text                    |
-| `embedding`       | `vector<768>`   | `gemini-embedding-001`, queried COSINE |
+| `embedding`       | `vector<768>`   | `embeddinggemma-2`, queried COSINE     |
 | `embedding_model` | `string`        | Model that produced the vector         |
 | `chunk_index`     | `number`        | Chunk position within the page         |
 | `content_sha256`  | `string`        | Change detection hash                  |
@@ -125,7 +142,13 @@ Sync metadata collection `rag_sync_state` (document id = `sha256(url)`):
 | `chunk_doc_ids`        | `string[]`      | Firestore chunk document ids             |
 | `last_checked_at`      | `string` (ISO)  | Last successful check                    |
 | `last_indexed_at`      | `string` (ISO)  | Last successful index                    |
+| `embedding_model`      | `string`        | Model that produced the page's vectors   |
 | `consecutive_failures` | `number`        | Consecutive fetch/index failures         |
+
+Sitemap cache collection `rag_sitemap_cache` (document id = `sha256(child_sitemap_url)`):
+`url`, `lastmod`, `scope_signature`, `etag`, `http_last_modified`, `fetched_at`
+and `entries` (in-scope `{loc, lastmod}` pairs). Health snapshot collection
+`rag_sync_status` stores the latest run under document `current`.
 
 Create the Firestore vector index once, before running the ingestion pipeline:
 
@@ -157,10 +180,10 @@ backend's Groq key only; end users never supply an LLM API key.
 | Chat (unverified / unauthenticated)   | `403 EMAIL_NOT_VERIFIED` / `401 Authentication required`  |
 | Admin notification                    | Non-sensitive metadata to `ADMIN_NOTIFY_EMAIL` on signup  |
 
-Secrets (`GROQ_API_KEY`, `GEMINI_API_KEY`, `SMTP_APP_PASSWORD`, `JWT_SECRET_KEY`,
-`QUOTA_HASH_PEPPER`, `FIREBASE_CREDENTIALS_JSON`) are never committed and never
-logged or emailed. Raw IPs and browser ids are never persisted — only salted
-hashes.
+Secrets (`GROQ_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+`SMTP_APP_PASSWORD`, `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`,
+`FIREBASE_CREDENTIALS_JSON`) are never committed and never logged or emailed.
+Raw IPs and browser ids are never persisted — only salted hashes.
 
 ## Local setup
 
@@ -206,13 +229,21 @@ docker run --rm -p 8000:8000 --env-file .env gcp-live-rag-agent
 
 ```bash
 cd backend
-GEMINI_API_KEY=... FIREBASE_CREDENTIALS_JSON=... MAX_PAGES=500 MAX_EMBEDDINGS_PER_RUN=750 python ingestion/update_docs.py
+CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... \
+  FIREBASE_CREDENTIALS_JSON=... MAX_CORPUS_URLS=500 MAX_PAGES=200 \
+  MAX_EMBEDDINGS_PER_RUN=750 python ingestion/update_docs.py
 ```
 
-The first free-tier backfill is resumable: if the embedding budget or daily
-quota is reached mid-run, already-embedded chunks are kept and the next run
-continues with never-indexed URLs first. `MAX_PAGES`/`MAX_EMBEDDINGS_PER_RUN`
-can be overridden when triggering the workflow manually.
+The first backfill is resumable: if the embedding budget or daily Workers AI
+allocation is reached mid-run, already-embedded chunks are kept and the next
+run continues with never-indexed URLs first. `MAX_CORPUS_URLS`, `MAX_PAGES`
+and `MAX_EMBEDDINGS_PER_RUN` can be overridden when triggering the workflow
+manually.
+
+> **Switching from Gemini vectors:** EmbeddingGemma 2 vectors are not
+> compatible with `gemini-embedding-001` vectors, even at the same 768
+> dimensions. Clear `gcloud_docs` and `rag_sync_state` once before the first
+> Cloudflare-backed sync so the corpus is re-indexed with the new model.
 
 ## Deployment
 
@@ -221,7 +252,8 @@ can be overridden when triggering the workflow manually.
 1. Create a new **Web Service** from this repository.
 2. Root directory `backend`, runtime **Docker** (uses `backend/Dockerfile`).
 3. Environment variables (set in the Render dashboard — see `render.yaml`):
-   `GROQ_API_KEY`, `GEMINI_API_KEY`, `FIREBASE_CREDENTIALS_JSON`,
+   `GROQ_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+   `FIREBASE_CREDENTIALS_JSON`,
    `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`, `GOOGLE_CLIENT_ID`,
    `ALLOWED_ORIGINS=https://frontend-cyan-two-33.vercel.app`,
    `FRONTEND_URL=https://frontend-cyan-two-33.vercel.app`,
@@ -244,10 +276,11 @@ The [`ci.yml`](.github/workflows/ci.yml) workflow runs `pytest` against the
 backend on every commit and push (starts MongoDB via `docker-compose`, lints,
 then runs the test suite).
 
-Add repository secret `FIREBASE_CREDENTIALS_JSON` for the
+Add repository secrets `FIREBASE_CREDENTIALS_JSON`,
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` for the
 [`sync_docs.yml`](.github/workflows/sync_docs.yml) knowledge-base refresh
-(runs daily at 03:17 UTC and on demand, writing sync metrics to the GitHub step
-summary).
+(runs daily at 03:17 UTC and on demand, writing sync metrics and health
+warnings to the GitHub step summary).
 
 ## API reference
 
@@ -267,13 +300,13 @@ summary).
 ## Tech stack
 
 - **LLM (chat)**: [Groq](https://groq.com/) chat completions (`GROQ_API_KEY`)
-- **Embeddings (RAG only)**: [Gemini](https://deepmind.google/technologies/gemini/) `gemini-embedding-001` (`GEMINI_API_KEY`)
+- **Embeddings (RAG only)**: [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/) `@cf/google/embeddinggemma-2` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`)
 - **Retrieval**: Firebase Firestore Vector Search (`find_nearest`, COSINE)
 - **Database**: MongoDB (users, quotas, verification tokens, activity)
 - **Email**: Google Workspace SMTP (`smtp.gmail.com:587` STARTTLS)
 - **Backend**: FastAPI + Uvicorn (Python 3.11)
 - **Frontend**: Next.js (App Router) + Tailwind CSS + react-markdown
-- **Ingestion**: sitemap crawler + gemini-embedding-001
+- **Ingestion**: curated sitemap crawler (Firestore sitemap cache) + Workers AI `@cf/google/embeddinggemma-2`
 - **CI/CD**: GitHub Actions, Render, Vercel
 
 ## License

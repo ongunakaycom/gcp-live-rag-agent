@@ -7,8 +7,9 @@
 # only used for the RAG vector store.
 #
 # Secrets to set in the Render dashboard (do not commit):
-#   GROQ_API_KEY, GEMINI_API_KEY, SMTP_USER, SMTP_APP_PASSWORD,
-#   JWT_SECRET_KEY, QUOTA_HASH_PEPPER, FIREBASE_CREDENTIALS_JSON
+#   GROQ_API_KEY, CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN,
+#   SMTP_USER, SMTP_APP_PASSWORD, JWT_SECRET_KEY, QUOTA_HASH_PEPPER,
+#   FIREBASE_CREDENTIALS_JSON
 services:
   - type: web
     name: gcp-live-rag-backend
@@ -40,8 +41,10 @@ services:
         value: openai/gpt-oss-120b
       - key: GROQ_FREE_TIER_MODEL
         value: openai/gpt-oss-20b
-      # Gemini key for the isolated RAG query-embedding path only.
-      - key: GEMINI_API_KEY
+      # Cloudflare Workers AI credentials for the isolated RAG embedding path.
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
         sync: false
       - key: FIREBASE_CREDENTIALS_JSON
         sync: false
