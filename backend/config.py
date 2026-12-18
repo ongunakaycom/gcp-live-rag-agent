@@ -21,16 +21,14 @@ DEFAULT_SMTP_FROM = "info@ongunakay.com"
 DEFAULT_VERIFICATION_TOKEN_TTL_SECONDS = 15 * 60  # 15 minutes
 DEFAULT_VERIFICATION_RESEND_COOLDOWN_SECONDS = 60  # 1 minute
 
-# --- Groq LLM ---
-DEFAULT_GROQ_API_BASE = "https://api.groq.com"
-# Groq retired llama-3.1-8b-instant and llama-3.3-70b-versatile from the Free
-# and Developer plans on 2026-08-16. The GPT-OSS models replace them.
-DEFAULT_GROQ_ALLOWED_MODELS = (
-    "openai/gpt-oss-120b",
-    "openai/gpt-oss-20b",
-)
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
-DEFAULT_GROQ_FREE_TIER_MODEL = "openai/gpt-oss-20b"
+# --- Cloudflare Workers AI LLM (chat / completion) ---
+DEFAULT_CLOUDFLARE_CHAT_MODEL = "@cf/openai/gpt-oss-20b"
+# Daily free-tier quotas tuned for the shared 10,000 Neurons/day budget:
+# gpt-oss-20b costs roughly 30-50 neurons per chat, so 200 chats/day leave
+# headroom for embeddings and resumable docs sync.
+DEFAULT_DAILY_USER_LIMIT = 20
+DEFAULT_DAILY_IP_LIMIT = 60
+DEFAULT_DAILY_GLOBAL_LIMIT = 200
 
 
 class ConfigError(RuntimeError):
@@ -124,11 +122,9 @@ class Settings:
     gmail_client_secret: str
     gmail_refresh_token: str
 
-    # --- Groq LLM ----------------------------------------------------------
-    groq_api_key: str
-    groq_api_base: str
-    groq_model: str
-    groq_free_tier_model: str
+    # --- Cloudflare Workers AI chat (server-managed) ------------------------
+    cloudflare_chat_model: str
+    cloudflare_chat_max_tokens: int
 
     # --- Email delivery (Resend HTTPS API preferred, SMTP fallback) -------
     resend_api_key: str
@@ -183,9 +179,9 @@ class Settings:
             mongo_uri=mongo_uri,
             mongo_db_name=db_name,
             mongo_timeout_ms=_int("MONGO_TIMEOUT_MS", 3000, minimum=250, maximum=30000),
-            quota_user_daily_limit=_int("DAILY_USER_LIMIT", 3, minimum=1, maximum=1000),
-            quota_ip_daily_limit=_int("DAILY_IP_LIMIT", 15, minimum=0, maximum=10000),
-            quota_global_daily_limit=_int("DAILY_GLOBAL_LIMIT", 150, minimum=0, maximum=100000),
+            quota_user_daily_limit=_int("DAILY_USER_LIMIT", DEFAULT_DAILY_USER_LIMIT, minimum=1, maximum=1000),
+            quota_ip_daily_limit=_int("DAILY_IP_LIMIT", DEFAULT_DAILY_IP_LIMIT, minimum=0, maximum=10000),
+            quota_global_daily_limit=_int("DAILY_GLOBAL_LIMIT", DEFAULT_DAILY_GLOBAL_LIMIT, minimum=0, maximum=100000),
             quota_fail_mode=fail_mode,
             quota_hash_pepper=pepper,
             allowed_origins=_default_allowed_origins(),
@@ -210,10 +206,8 @@ class Settings:
             admin_notify_email=_raw("ADMIN_NOTIFY_EMAIL", DEFAULT_ADMIN_NOTIFY_EMAIL),
             verification_token_ttl_seconds=_int("VERIFICATION_TOKEN_TTL_SECONDS", DEFAULT_VERIFICATION_TOKEN_TTL_SECONDS, minimum=60, maximum=86400),
             verification_resend_cooldown_seconds=_int("VERIFICATION_RESEND_COOLDOWN_SECONDS", DEFAULT_VERIFICATION_RESEND_COOLDOWN_SECONDS, minimum=10, maximum=3600),
-            groq_api_key=_raw("GROQ_API_KEY"),
-            groq_api_base=_raw("GROQ_API_BASE", DEFAULT_GROQ_API_BASE),
-            groq_model=_raw("GROQ_MODEL", DEFAULT_GROQ_MODEL),
-            groq_free_tier_model=_raw("GROQ_FREE_TIER_MODEL", DEFAULT_GROQ_FREE_TIER_MODEL),
+            cloudflare_chat_model=_raw("CLOUDFLARE_CHAT_MODEL", DEFAULT_CLOUDFLARE_CHAT_MODEL),
+            cloudflare_chat_max_tokens=_int("CLOUDFLARE_CHAT_MAX_TOKENS", 1024, minimum=64, maximum=8192),
             gmail_client_id=_raw("GMAIL_CLIENT_ID"),
             gmail_client_secret=_raw("GMAIL_CLIENT_SECRET"),
             gmail_refresh_token=_raw("GMAIL_REFRESH_TOKEN"),

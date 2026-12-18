@@ -62,21 +62,21 @@ async def make_identity(
     return ids.resolve(client_id, ip, await ids.pepper())
 
 
-async def test_each_user_gets_exactly_three_questions_per_day(quota_factory):
+async def test_each_user_gets_exactly_twenty_questions_per_day(quota_factory):
     service, ids, _ = await quota_factory(quota_ip_daily_limit=0)
     identity = await make_identity(ids, "browser-user-one")
 
-    decisions = [await service.reserve(identity) for _ in range(4)]
+    decisions = [await service.reserve(identity) for _ in range(21)]
 
-    assert [decision.allowed for decision in decisions] == [True, True, True, False]
-    assert [decision.remaining for decision in decisions[:3]] == [2, 1, 0]
-    assert decisions[3].reason == "user_limit"
-    assert decisions[3].detail and decisions[3].detail.startswith("USER_QUOTA_EXCEEDED")
-    assert decisions[3].retry_after and decisions[3].retry_after > 0
+    assert [decision.allowed for decision in decisions] == [True] * 20 + [False]
+    assert [decision.remaining for decision in decisions[:20]] == list(range(19, -1, -1))
+    assert decisions[20].reason == "user_limit"
+    assert decisions[20].detail and decisions[20].detail.startswith("USER_QUOTA_EXCEEDED")
+    assert decisions[20].retry_after and decisions[20].retry_after > 0
 
     snapshot = await service.remaining(identity)
     assert snapshot.available is True
-    assert snapshot.limit == 3
+    assert snapshot.limit == 20
     assert snapshot.remaining == 0
     assert snapshot.resets_at > datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
@@ -86,7 +86,7 @@ async def test_users_have_independent_quotas(quota_factory):
     first = await make_identity(ids, "browser-alpha")
     second = await make_identity(ids, "browser-beta")
 
-    for _ in range(3):
+    for _ in range(20):
         assert (await service.reserve(first)).allowed is True
 
     denied = await service.reserve(first)
@@ -95,7 +95,7 @@ async def test_users_have_independent_quotas(quota_factory):
 
     still_allowed = await service.reserve(second)
     assert still_allowed.allowed is True
-    assert still_allowed.remaining == 2
+    assert still_allowed.remaining == 19
 
 
 async def test_quota_resets_at_utc_midnight(quota_factory):
@@ -106,14 +106,14 @@ async def test_quota_resets_at_utc_midnight(quota_factory):
     )
     identity = await make_identity(ids, "browser-midnight")
 
-    for _ in range(3):
+    for _ in range(20):
         assert (await service.reserve(identity)).allowed is True
     assert (await service.reserve(identity)).allowed is False
 
     now[0] = datetime(2026, 12, 2, 0, 0, 1, tzinfo=UTC)
     fresh = await service.reserve(identity)
     assert fresh.allowed is True
-    assert fresh.remaining == 2
+    assert fresh.remaining == 19
 
 
 async def test_per_ip_shield_limits_many_browser_ids(quota_factory):
@@ -153,7 +153,7 @@ async def test_global_daily_cap(quota_factory):
     assert denied.allowed is False
     assert denied.reason == "global_limit"
     assert denied.detail == GLOBAL_QUOTA_EXCEEDED
-    assert (await service.remaining(identities[2])).remaining == 3
+    assert (await service.remaining(identities[2])).remaining == 20
 
 
 async def test_concurrent_requests_cannot_exceed_daily_limit(quota_factory, mongo_state):
@@ -163,28 +163,28 @@ async def test_concurrent_requests_cannot_exceed_daily_limit(quota_factory, mong
     )
     identity = await make_identity(ids, "browser-concurrent")
 
-    decisions = await asyncio.gather(*(service.reserve(identity) for _ in range(15)))
+    decisions = await asyncio.gather(*(service.reserve(identity) for _ in range(25)))
 
     allowed = [decision for decision in decisions if decision.allowed]
     denied = [decision for decision in decisions if not decision.allowed]
-    assert len(allowed) == 3
-    assert len(denied) == 12
+    assert len(allowed) == 20
+    assert len(denied) == 5
     assert all(decision.reason == "user_limit" for decision in denied)
-    assert sorted(decision.remaining for decision in allowed) == [0, 1, 2]
+    assert sorted(decision.remaining for decision in allowed) == list(range(20))
 
     db = await mongo_state.get_db()
     doc = await db[collection].find_one(
         {"_id": {"$regex": "^u:2026-12-01:"}}
     )
     assert doc is not None
-    assert doc["count"] == 3
+    assert doc["count"] == 20
 
 
 async def test_refund_gives_a_slot_back(quota_factory):
     service, ids, _ = await quota_factory(quota_ip_daily_limit=0)
     identity = await make_identity(ids, "browser-refund")
 
-    decisions = [await service.reserve(identity) for _ in range(3)]
+    decisions = [await service.reserve(identity) for _ in range(20)]
     assert all(decision.allowed for decision in decisions)
     assert (await service.reserve(identity)).allowed is False
 
@@ -218,7 +218,7 @@ async def test_fail_closed_by_default_and_optional_fail_open():
     fail_open = QuotaService(NoMongo(), open_settings)
     decision = await fail_open.reserve(identity)
     assert decision.allowed is True
-    assert decision.remaining == 3
+    assert decision.remaining == 20
 
 
 async def test_raw_ip_and_client_id_are_never_persisted(quota_factory, mongo_state):

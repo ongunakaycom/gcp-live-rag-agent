@@ -60,10 +60,11 @@ export default function Sidebar({
           Model
         </span>
         <div className="mt-2 rounded-lg border border-subtle bg-canvas px-3 py-2 text-sm text-ink-secondary">
-          {MODELS.find((option) => option.id === "openai/gpt-oss-20b")?.label ??
-            "GPT-OSS 20B"}
+          {MODELS.find((option) => option.id === "@cf/openai/gpt-oss-20b")?.label ??
+            "GPT-OSS 20B (Cloudflare)"}
           <p className="mt-1 break-words text-[11px] text-ink-passive">
-            Free mode uses the server Groq key; model is chosen by the backend.
+            Free mode uses the server Cloudflare Workers AI credentials; the model is
+            chosen by the backend.
           </p>
         </div>
       </div>

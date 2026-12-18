@@ -15,8 +15,8 @@ population by ``backend/ingestion/update_docs.py``):
         updated_at       - ISO-8601 timestamp of the last write
 
 Embeddings use Cloudflare Workers AI ``@cf/google/embeddinggemma-2`` at 768
-dimensions with ``CLOUDFLARE_ACCOUNT_ID`` / ``CLOUDFLARE_API_TOKEN`` (isolated
-from chat inference which uses Groq).
+dimensions with ``CLOUDFLARE_ACCOUNT_ID`` / ``CLOUDFLARE_API_TOKEN``, shared
+with chat inference (``@cf/openai/gpt-oss-20b``) on the same free allocation.
 
 Only read-only access is performed here: the agent can search, never write.
 """

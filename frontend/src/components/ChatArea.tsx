@@ -150,7 +150,7 @@ export default function ChatArea({
                 Free daily limit reached
               </h3>
               <p className="mt-1 break-words text-xs leading-relaxed text-ink-secondary">
-                You have used all 3 free queries for today. The limit resets at
+                You have used all 20 free queries for today. The limit resets at
                 UTC midnight.
               </p>
               <button

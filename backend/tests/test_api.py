@@ -1,11 +1,11 @@
-"""API-level integration tests for the Groq-based, email-verified free tier.
+"""API-level integration tests for the Cloudflare Workers AI, email-verified free tier.
 
 Covers:
     * free daily quota enforcement and refund-on-failure
     * per-client-id quota isolation
     * email-verification gating (403 EMAIL_NOT_VERIFIED)
     * error redaction (leaked keys never surface in responses)
-    * missing Groq key -> 503
+    * missing Cloudflare credentials -> 503
     * per-process burst limiting
     * health / quota surface
 """
@@ -51,11 +51,11 @@ async def authenticated_client(client, email: str = "user@example.com", password
 # ---------------------------------------------------------------------------
 
 
-async def test_free_tier_allows_exactly_three_questions(client, fake_agent):
+async def test_free_tier_allows_exactly_twenty_questions(client, fake_agent):
     headers = await authenticated_client(client)
     client_id = new_client_id()
 
-    for expected_remaining in (2, 1, 0):
+    for expected_remaining in range(19, -1, -1):
         response = await client.post(
             "/chat",
             json={"message": "How do I deploy to Cloud Run?"},
@@ -64,21 +64,22 @@ async def test_free_tier_allows_exactly_three_questions(client, fake_agent):
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["mode"] == "free"
+        assert body["model"] == "@cf/openai/gpt-oss-20b"
         assert body["remaining_free_queries"] == expected_remaining
-        assert response.headers["x-ratelimit-limit"] == "3"
+        assert response.headers["x-ratelimit-limit"] == "20"
         assert response.headers["x-ratelimit-remaining"] == str(expected_remaining)
         assert response.headers["x-ratelimit-reset"].isdigit()
 
-    fourth = await client.post(
+    twenty_first = await client.post(
         "/chat",
         json={"message": "One more question"},
         headers={**headers, "x-client-id": client_id},
     )
-    assert fourth.status_code == 429
-    assert fourth.json()["detail"].startswith("USER_QUOTA_EXCEEDED")
-    assert int(fourth.headers["retry-after"]) > 0
-    assert fourth.headers["x-ratelimit-remaining"] == "0"
-    assert len(fake_agent) == 3
+    assert twenty_first.status_code == 429
+    assert twenty_first.json()["detail"].startswith("USER_QUOTA_EXCEEDED")
+    assert int(twenty_first.headers["retry-after"]) > 0
+    assert twenty_first.headers["x-ratelimit-remaining"] == "0"
+    assert len(fake_agent) == 20
 
 
 async def test_different_browsers_have_independent_quotas(client, fake_agent):
@@ -87,7 +88,7 @@ async def test_different_browsers_have_independent_quotas(client, fake_agent):
     first = new_client_id()
     second = new_client_id()
 
-    for _ in range(3):
+    for _ in range(20):
         assert (
             await client.post(
                 "/chat", json={"message": "hello"}, headers={**headers_first, "x-client-id": first}
@@ -103,7 +104,7 @@ async def test_different_browsers_have_independent_quotas(client, fake_agent):
         "/chat", json={"message": "hello"}, headers={**headers_second, "x-client-id": second}
     )
     assert second_response.status_code == 200
-    assert second_response.json()["remaining_free_queries"] == 2
+    assert second_response.json()["remaining_free_queries"] == 19
 
 
 async def test_quota_endpoint_reports_remaining_without_consuming(client, fake_agent):
@@ -114,8 +115,8 @@ async def test_quota_endpoint_reports_remaining_without_consuming(client, fake_a
     assert initial.status_code == 200
     assert initial.json() == {
         "available": True,
-        "limit": 3,
-        "remaining": 3,
+        "limit": 20,
+        "remaining": 20,
         "resets_at": initial.json()["resets_at"],
     }
 
@@ -125,7 +126,7 @@ async def test_quota_endpoint_reports_remaining_without_consuming(client, fake_a
 
     after = await client.get("/quota", headers={"x-client-id": client_id})
     assert after.status_code == 200
-    assert after.json()["remaining"] == 2
+    assert after.json()["remaining"] == 19
     assert len(fake_agent) == 1
 
 
@@ -223,7 +224,7 @@ async def test_free_quota_is_refunded_when_agent_fails(client, monkeypatch):
     assert response.status_code == 502
 
     quota = await client.get("/quota", headers={"x-client-id": client_id})
-    assert quota.json()["remaining"] == 3
+    assert quota.json()["remaining"] == 20
 
 
 # ---------------------------------------------------------------------------
@@ -231,14 +232,39 @@ async def test_free_quota_is_refunded_when_agent_fails(client, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-async def test_missing_groq_key_returns_503(client, monkeypatch):
+async def test_missing_cloudflare_credentials_return_503(client, monkeypatch):
     headers = await authenticated_client(client)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
     response = await client.post(
         "/chat", json={"message": "hello"}, headers={**headers, "x-client-id": new_client_id()}
     )
     assert response.status_code == 503
     assert response.json()["detail"].startswith("FREE_TIER_UNAVAILABLE")
+
+
+async def test_cloudflare_daily_quota_returns_503_and_refunds(client, monkeypatch):
+    import main
+    from chat_llm import CloudflareChatError
+
+    async def exhausted_agent(message: str, api_key: str, model_id: str) -> str:
+        raise CloudflareChatError(
+            "You have exceeded the daily free allocation of 10,000 Neurons.",
+            status_code=429,
+            daily_quota=True,
+        )
+
+    monkeypatch.setattr(main, "_run_agent", exhausted_agent)
+    headers = await authenticated_client(client)
+    client_id = new_client_id()
+    response = await client.post(
+        "/chat", json={"message": "hello"}, headers={**headers, "x-client-id": client_id}
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"].startswith("FREE_TIER_QUOTA_EXHAUSTED")
+
+    quota = await client.get("/quota", headers={"x-client-id": client_id})
+    assert quota.json()["remaining"] == 20
 
 
 # ---------------------------------------------------------------------------

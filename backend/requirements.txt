@@ -1,6 +1,6 @@
 # Runtime versions verified together (pip check clean) on Python 3.11/3.13.
-# google-genai is no longer required; RAG embeddings use Cloudflare Workers AI
-# over plain HTTPS (requests) and chat/completion is served by Groq.
+# All AI inference (chat + RAG embeddings) uses Cloudflare Workers AI free tier
+# over plain HTTPS (requests); no provider SDK is required.
 fastapi==0.168.1
 uvicorn[standard]==0.57.0
 google-auth==2.63.7
@@ -15,6 +15,5 @@ pymongo==4.20.3
 cryptography==51.0.1
 bcrypt==5.1.0
 PyJWT==2.15.1
-groq==1.7.0
 # httpcore2 (transitive via firebase-admin) requires h11>=0.16.
 h11>=0.16

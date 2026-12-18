@@ -68,7 +68,8 @@ jobs:
           MONGO_URI: mongodb://127.0.0.1:27017
           MONGO_DB_NAME: gcp_rag_test_ci
           QUOTA_HASH_PEPPER: ci-quota-pepper-0123456789abcdef0123456789ab
-          GROQ_API_KEY: gsk_ci_placeholder_key_not_used_tests_mock_agent
+          CLOUDFLARE_ACCOUNT_ID: ci-placeholder-account
+          CLOUDFLARE_API_TOKEN: cfut_ci_placeholder_token_not_used_tests_mock_agent
           JWT_SECRET_KEY: ci-jwt-secret-key-that-is-long-enough
           DAILY_IP_LIMIT: "0"
           DAILY_GLOBAL_LIMIT: "500"
