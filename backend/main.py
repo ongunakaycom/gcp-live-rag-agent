@@ -14,9 +14,10 @@ Endpoints:
 Architecture notes:
     * LLM inference is provided by Groq (GROQ_API_KEY). Google ADK / Gemini
       chat is fully removed; there is no BYOK (bring-your-own-key) system.
-    * The RAG embedding path (gemini-embedding-001 / GEMINI_API_KEY) lives
+    * The RAG embedding path (@cf/google/embeddinggemma-2 via Cloudflare
+      Workers AI / CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN) lives
       exclusively in ``backend/agent/rag_tool.py`` and is never invoked from
-      this module, so no active Gemini call exists outside the isolated path.
+      this module, so no active embedding call exists outside the isolated path.
     * Email verification is mandatory: accounts are created unverified and
       /chat returns 403 EMAIL_NOT_VERIFIED until the address is verified.
 """
