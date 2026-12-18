@@ -29,7 +29,11 @@ concurrency:
 jobs:
   sync-docs:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Backfill runs can request up to 3000 embeddings; at EMBED_RPM=60 that is
+    # ~50 minutes of rate-limited work plus crawl overhead, so the old 45-min
+    # cap cancelled healthy backfills mid-run (run 50283926378). 90 minutes
+    # covers a full backfill while still bounding stuck jobs.
+    timeout-minutes: 90
 
     steps:
       - name: Check out repository
