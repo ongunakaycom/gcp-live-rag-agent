@@ -3,7 +3,7 @@
 [![Live Demo](https://img.shields.io/badge/🚀_Live_Demo-frontend--cyan--two--33-38BDF8?logo=vercel&logoColor=white)](https://frontend-cyan-two-33.vercel.app)
 [![Sync GCP Documentation](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml/badge.svg)](https://github.com/ongunakaycom/gcp-live-rag-agent/actions/workflows/sync_docs.yml)
 [![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Groq](https://img.shields.io/badge/LLM-Groq-4285F4?logo=groq&logoColor=white)](https://groq.com/)
+[![Cloudflare AI](https://img.shields.io/badge/LLM%20%2B%20Embeddings-Workers%20AI-F38020?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers-ai/)
 [![Cloudflare Embeddings](https://img.shields.io/badge/Embeddings-embeddinggemma--2-F38020?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/)
 [![Firestore](https://img.shields.io/badge/Firestore-Vector%20Search-FFA000?logo=firebase&logoColor=white)](https://firebase.google.com/docs/firestore)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -19,21 +19,23 @@ Ask any GCP/GKE/Cloud Run/Kubernetes question and get concise, actionable answer
 grounded in the **official cloud.google.com documentation**, complete with source
 links and copy-ready `gcloud` / `kubectl` / YAML snippets.
 
-Built with **Groq** (chat/completion), **Firebase Firestore Vector Search**,
-**FastAPI** and **Next.js + Tailwind CSS**. **Cloudflare Workers AI**
-(`@cf/google/embeddinggemma-2`) is used only for the isolated RAG
-embedding path — never for chat.
+Built with **Cloudflare Workers AI** (chat/completion + RAG embeddings, free
+tier), **Firebase Firestore Vector Search**, **FastAPI** and **Next.js + Tailwind
+CSS**. Chat uses `@cf/openai/gpt-oss-20b`; RAG documents/queries use
+`@cf/google/embeddinggemma-2`.
 
 Ships with **mandatory email verification** (no authenticated access until the
 address is verified), **transactional email via Google Workspace SMTP**, and a
-**free tier** (3 queries/day per browser id, IP-shielded, 150/day global).
+**free tier** (20 queries/day per browser id, IP-shielded, 60/IP, 200/day global —
+tuned to stay within the shared 10,000 Neurons/day Workers AI free allocation).
 
 ## Features
 
 - **Live RAG** — every answer is grounded in a nightly-refreshed corpus of the
   official Google Cloud documentation via Firestore Vector Search (`COSINE`, top-4).
-- **Groq-powered assistant** — chat/completion runs on Groq (`openai/gpt-oss-20b`
-  free tier, server-managed `GROQ_API_KEY`). No end-user API keys, no BYOK.
+- **Cloudflare Workers AI assistant** — chat/completion runs on
+  `@cf/openai/gpt-oss-20b` (free tier, server-managed `CLOUDFLARE_ACCOUNT_ID` +
+  `CLOUDFLARE_API_TOKEN`). No end-user API keys, no BYOK.
 - **Mandatory email verification** — accounts are created unverified; `/chat`
   returns `403 EMAIL_NOT_VERIFIED` until the address is confirmed via a
   single-use, time-limited token (stored hashed, never plaintext). Resend is
@@ -44,8 +46,9 @@ address is verified), **transactional email via Google Workspace SMTP**, and a
 - **Admin new-account notifications** — non-sensitive metadata (email, user id,
   UTC creation timestamp, verification status) is sent to `ADMIN_NOTIFY_EMAIL`
   (`info@ongunakay.com` by default) on every signup.
-- **Free tier quotas** — 3 queries/day per browser id, IP-shielded, 150/day
-  global, enforced server-side with quota refund on agent failure.
+- **Free tier quotas** — 20 queries/day per browser id, 60/IP, 200/day global,
+  enforced server-side with quota refund on agent failure; sized for the shared
+  10,000 Neurons/day Workers AI budget (chat + embeddings).
 - **Google Sign-In** — `POST /auth/google` verifies a Google ID token
   (`google-auth`), links or creates a verified account (`google_sub`),
   and issues a JWT. Google OIDC tokens arrive with `email_verified=true`,
@@ -68,8 +71,8 @@ flowchart LR
     U -->|GET /health<br/>wake-up ping| API
     U -->|POST /auth/*<br/>signup, login, verify| API
     API -->|verify token| DB[(MongoDB<br/>users + quotas + tokens)]
-    API -->|quota check| QL[Quota Service<br/>3/user day, 15/IP day, 150 global day]
-    API -->|chat completion| GQ[Groq API<br/>openai/gpt-oss-20b]
+    API -->|quota check| QL[Quota Service<br/>20/user day, 60/IP day, 200 global day]
+    API -->|chat completion| GQ[Cloudflare Workers AI<br/>gpt-oss-20b]
     GQ -->|system instruction + message| API
     API -->|embed query| CF[Cloudflare Workers AI<br/>embeddinggemma-2, 768d]
     CF -->|find_nearest COSINE| FS[(Firestore<br/>gcloud_docs)]
@@ -167,8 +170,9 @@ Index creation can take a few minutes; monitor it with
 
 ## Security model
 
-No BYOK (bring-your-own-key) system remains. Chat inference is served by the
-backend's Groq key only; end users never supply an LLM API key.
+No BYOK (bring-your-own-key) system remains. Chat inference and embeddings are
+served by the backend's Cloudflare Workers AI credentials only; end users never
+supply an LLM API key.
 
 | Flow                                  | Behavior                                                  |
 | ------------------------------------- | --------------------------------------------------------- |
@@ -176,11 +180,11 @@ backend's Groq key only; end users never supply an LLM API key.
 | Login (unverified)                    | `403 EMAIL_NOT_VERIFIED`                                  |
 | Verify email (single-use token)       | Token consumed; account marked verified                   |
 | Resend verification                   | Rate-limited (60 s cooldown); does not reveal existence   |
-| Chat (verified, free tier)            | `GROQ_API_KEY` server key; 3 queries/day per browser id   |
+| Chat (verified, free tier)            | Server Workers AI credentials; 20 queries/day per browser id |
 | Chat (unverified / unauthenticated)   | `403 EMAIL_NOT_VERIFIED` / `401 Authentication required`  |
 | Admin notification                    | Non-sensitive metadata to `ADMIN_NOTIFY_EMAIL` on signup  |
 
-Secrets (`GROQ_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+Secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
 `SMTP_APP_PASSWORD`, `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`,
 `FIREBASE_CREDENTIALS_JSON`) are never committed and never logged or emailed.
 Raw IPs and browser ids are never persisted — only salted hashes.
@@ -193,7 +197,7 @@ Raw IPs and browser ids are never persisted — only salted hashes.
 cd backend
 python -m venv .venv && source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp ../.env.example .env  # fill in GROQ_API_KEY, GOOGLE_CLIENT_ID, SMTP credentials, Firebase credentials
+cp ../.env.example .env  # fill in CLOUDFLARE_ACCOUNT_ID/API_TOKEN, GOOGLE_CLIENT_ID, SMTP + Firebase credentials
 uvicorn main:app --reload --port 8000
 ```
 
@@ -252,7 +256,9 @@ manually.
 1. Create a new **Web Service** from this repository.
 2. Root directory `backend`, runtime **Docker** (uses `backend/Dockerfile`).
 3. Environment variables (set in the Render dashboard — see `render.yaml`):
-   `GROQ_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+   `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`,
+   `CLOUDFLARE_CHAT_MODEL=@cf/openai/gpt-oss-20b`,
+   `CLOUDFLARE_CHAT_MAX_TOKENS=1024`,
    `FIREBASE_CREDENTIALS_JSON`,
    `JWT_SECRET_KEY`, `QUOTA_HASH_PEPPER`, `GOOGLE_CLIENT_ID`,
    `ALLOWED_ORIGINS=https://frontend-cyan-two-33.vercel.app`,
@@ -295,11 +301,11 @@ warnings to the GitHub step summary).
 | `POST` | `/auth/resend-verification` | Resend verification email (rate limited)                          |
 | `GET`  | `/auth/me`                  | Current user (`email_verified` flag)                              |
 | `GET`  | `/activity`                 | Current user's activity log (authenticated)                       |
-| `POST` | `/chat`                     | Groq completion (verified users only); `{reply, mode, model, ...}`|
+| `POST` | `/chat`                     | Workers AI completion (verified users only); `{reply, mode, model, ...}`|
 
 ## Tech stack
 
-- **LLM (chat)**: [Groq](https://groq.com/) chat completions (`GROQ_API_KEY`)
+- **LLM (chat)**: [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) `@cf/openai/gpt-oss-20b` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`)
 - **Embeddings (RAG only)**: [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/) `@cf/google/embeddinggemma-2` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`)
 - **Retrieval**: Firebase Firestore Vector Search (`find_nearest`, COSINE)
 - **Database**: MongoDB (users, quotas, verification tokens, activity)

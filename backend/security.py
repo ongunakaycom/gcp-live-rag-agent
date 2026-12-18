@@ -48,6 +48,7 @@ SETTINGS_COLLECTION = "security_settings"
 PEPPER_DOC_ID = "quota_hash_pepper"
 
 _GOOGLE_KEY_RE = re.compile(r"AIza[0-9A-Za-z_-]{16,}")
+_CLOUDFLARE_TOKEN_RE = re.compile(r"\bcf(?:ut|oat|ort)_[A-Za-z0-9_-]{10,}")
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/\-]{10,}=*")
 _ASSIGNMENT_RE = re.compile(
     r"(?i)\b(api[_-]?key|apikey|token|secret|password|authorization)\b"
@@ -109,6 +110,7 @@ def redact_secrets(text: Any, *, limit: int = 600) -> str:
 
     value = _MONGO_URI_RE.sub("mongodb://***REDACTED***", value)
     value = _GOOGLE_KEY_RE.sub("AIza***REDACTED***", value)
+    value = _CLOUDFLARE_TOKEN_RE.sub("cf***REDACTED***", value)
     value = _BEARER_RE.sub(r"\1***REDACTED***", value)
     value = _ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}={_SECRET_PLACEHOLDER}", value)
     if len(value) > limit:

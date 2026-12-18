@@ -9,11 +9,13 @@ Endpoints:
     POST /auth/resend-verification - resend verification email (rate limited)
     GET  /auth/me           - get current user info
     GET  /activity          - current user's activity log (authenticated)
-    POST /chat              - Groq LLM completion (free tier, server key), verified users only
+    POST /chat              - Cloudflare Workers AI completion (free tier, server key), verified users only
 
 Architecture notes:
-    * LLM inference is provided by Groq (GROQ_API_KEY). Google ADK / Gemini
-      chat is fully removed; there is no BYOK (bring-your-own-key) system.
+    * Chat/completion inference is provided by Cloudflare Workers AI
+      (``@cf/openai/gpt-oss-20b`` via CLOUDFLARE_ACCOUNT_ID +
+      CLOUDFLARE_API_TOKEN). Google ADK / Gemini chat is fully removed and
+      there is no BYOK (bring-your-own-key) system.
     * The RAG embedding path (@cf/google/embeddinggemma-2 via Cloudflare
       Workers AI / CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN) lives
       exclusively in ``backend/agent/rag_tool.py`` and is never invoked from
@@ -40,17 +42,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.oauth2 import id_token
-from groq import Groq
 from pydantic import BaseModel, Field
 
 from activity import get_user_activity, hash_client_ip, log_activity
-from config import (
-    DEFAULT_GROQ_ALLOWED_MODELS,
-    DEFAULT_GROQ_API_BASE,
-    DEFAULT_GROQ_FREE_TIER_MODEL,
-    DEFAULT_GROQ_MODEL,
-    settings,
+from chat_llm import (
+    DEFAULT_CLOUDFLARE_CHAT_MODEL,
+    CloudflareChatError,
+    request_chat_completion,
 )
+from config import settings
 from mailer import send_admin_notification, send_verification_email
 from mongo import ensure_indexes, mongo_state
 from quota import QuotaService
@@ -74,28 +74,14 @@ logger = logging.getLogger("gcp-live-rag-agent")
 APP_NAME = "gcp_live_rag_agent"
 
 # ---------------------------------------------------------------------------
-# Groq (LLM inference) - replaces Google ADK / Gemini chat
+# Cloudflare Workers AI (chat/completion, server-managed free tier)
 # ---------------------------------------------------------------------------
 
-GROQ_ALLOWED_MODELS = DEFAULT_GROQ_ALLOWED_MODELS
-DEFAULT_GROQ_MODEL = settings.groq_model or DEFAULT_GROQ_MODEL
-GROQ_FREE_TIER_MODEL = settings.groq_free_tier_model or DEFAULT_GROQ_FREE_TIER_MODEL
+DEFAULT_CHAT_MODEL = settings.cloudflare_chat_model or DEFAULT_CLOUDFLARE_CHAT_MODEL
+CLOUDFLARE_CHAT_MODEL = DEFAULT_CHAT_MODEL
+CLOUDFLARE_CHAT_MAX_TOKENS = settings.cloudflare_chat_max_tokens
 
-
-def _groq_api_base(raw: str) -> str:
-    """Return a clean origin URL for the official Groq Python SDK.
-
-    The ``groq`` SDK already requests ``/openai/v1/chat/completions`` relative
-    to ``base_url``, so passing a base URL that ends in ``/openai/v1`` produces
-    ``/openai/v1/openai/v1/chat/completions`` and a 404. Strip the suffix here
-    so both the bare ``https://api.groq.com`` and the legacy OpenAI-style
-    ``https://api.groq.com/openai/v1`` (used by the ``openai`` SDK) are accepted.
-    """
-    base = (raw or DEFAULT_GROQ_API_BASE).strip().rstrip("/")
-    base = base.removesuffix("/openai/v1")
-    return base.rstrip("/") or DEFAULT_GROQ_API_BASE
-
-# System instruction for the Groq-powered assistant.
+# System instruction for the Cloudflare Workers AI assistant.
 SYSTEM_INSTRUCTION = """\
 You are the GCP & Kubernetes Live RAG Assistant, an expert Google Cloud and
 Kubernetes consultant for developers and DevOps engineers.
@@ -114,25 +100,31 @@ Hard rules:
 """
 
 
-async def _run_agent(message: str, api_key: str, model_id: str) -> str:
-    """Run a Groq chat completion and return the assistant's final text.
+async def _run_agent(message: str, api_token: str, model_id: str) -> str:
+    """Run a Cloudflare Workers AI chat completion in a worker thread.
 
-    The Groq SDK call is synchronous, so it runs in a worker thread to avoid
+    The HTTP call is synchronous, so it runs in a worker thread to avoid
     blocking the event loop. This function is a stable monkeypatch target for
     the test suite (``main._run_agent``).
     """
+    account_id = (os.getenv("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    if not account_id or not api_token:
+        raise CloudflareChatError(
+            "Cloudflare credentials missing (set CLOUDFLARE_ACCOUNT_ID and "
+            "CLOUDFLARE_API_TOKEN)."
+        )
 
     def _sync_call() -> str:
-        client = Groq(api_key=api_key, base_url=_groq_api_base(settings.groq_api_base))
-        completion = client.chat.completions.create(
-            model=model_id,
-            messages=[
+        return request_chat_completion(
+            [
                 {"role": "system", "content": SYSTEM_INSTRUCTION},
                 {"role": "user", "content": message},
             ],
-            temperature=0.3,
+            account_id=account_id,
+            api_token=api_token,
+            model=model_id or CLOUDFLARE_CHAT_MODEL,
+            max_tokens=CLOUDFLARE_CHAT_MAX_TOKENS,
         )
-        return (completion.choices[0].message.content or "").strip()
 
     text = await asyncio.to_thread(_sync_call)
     if not text:
@@ -161,7 +153,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="GCP & Kubernetes Live RAG Agent",
-    description="Groq-powered agent with live Firestore Vector Search over the official GCP docs.",
+    description="Cloudflare Workers AI agent with live Firestore Vector Search over the official GCP docs.",
     version="2.0.0",
     lifespan=lifespan,
     docs_url=None if not settings.enable_api_docs else "/docs",
@@ -856,7 +848,7 @@ async def health() -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Chat endpoint (Groq LLM, verified users only)
+# Chat endpoint (Cloudflare Workers AI, verified users only)
 # ---------------------------------------------------------------------------
 
 
@@ -878,9 +870,10 @@ async def chat(
     user_email = current_user.get("email")
     started_at = time.monotonic()
 
-    # Free tier: server Groq key + daily quota (keyed by client id).
-    server_key = os.getenv("GROQ_API_KEY")
-    if not server_key:
+    # Free tier: server-managed Cloudflare Workers AI credentials + daily quota.
+    account_id = (os.getenv("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    server_token = (os.getenv("CLOUDFLARE_API_TOKEN") or "").strip()
+    if not account_id or not server_token:
         raise HTTPException(
             status_code=503,
             detail="FREE_TIER_UNAVAILABLE",
@@ -922,7 +915,7 @@ async def chat(
             user_agent=user_agent,
             details={
                 "mode": "free",
-                "model": GROQ_FREE_TIER_MODEL,
+                "model": CLOUDFLARE_CHAT_MODEL,
                 "question": payload.message,
                 "status": "quota_exceeded",
             },
@@ -939,7 +932,7 @@ async def chat(
         )
 
     try:
-        reply = await _run_agent(payload.message, server_key, GROQ_FREE_TIER_MODEL)
+        reply = await _run_agent(payload.message, server_token, CLOUDFLARE_CHAT_MODEL)
     except HTTPException:
         await quota_service.refund(decision)
         raise
@@ -947,6 +940,14 @@ async def chat(
         await quota_service.refund(decision)
         ref = uuid.uuid4().hex
         logger.warning("Agent run failed (ref=%s): %s", ref, redact_secrets(str(error)))
+        if isinstance(error, CloudflareChatError) and error.daily_quota:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "FREE_TIER_QUOTA_EXHAUSTED: The shared daily free AI quota is "
+                    "exhausted. Please try again after 00:00 UTC."
+                ),
+            ) from error
         raise HTTPException(
             status_code=502,
             detail=f"Agent request failed (Reference: {ref}): {redact_secrets(str(error))}",
@@ -967,7 +968,7 @@ async def chat(
         user_agent=user_agent,
         details={
             "mode": "free",
-            "model": GROQ_FREE_TIER_MODEL,
+            "model": CLOUDFLARE_CHAT_MODEL,
             "question": payload.message,
             "status": "success",
             "remaining_free_queries": decision.remaining,
@@ -980,7 +981,7 @@ async def chat(
         content={
             "reply": reply,
             "mode": "free",
-            "model": GROQ_FREE_TIER_MODEL,
+            "model": CLOUDFLARE_CHAT_MODEL,
             "remaining_free_queries": decision.remaining,
         },
         headers=response_headers,

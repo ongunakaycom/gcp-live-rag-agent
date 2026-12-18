@@ -15,7 +15,8 @@ TEST_DB_NAME = f"gcp_rag_test_{uuid.uuid4().hex[:10]}"
 os.environ.setdefault("MONGO_URI", "mongodb://127.0.0.1:27017")
 os.environ["MONGO_DB_NAME"] = TEST_DB_NAME
 os.environ.setdefault("QUOTA_HASH_PEPPER", "test-quota-pepper")
-os.environ.setdefault("GROQ_API_KEY", "gsk_" + "T" * 32)
+os.environ.setdefault("CLOUDFLARE_ACCOUNT_ID", "test-cloudflare-account")
+os.environ.setdefault("CLOUDFLARE_API_TOKEN", "cfut_" + "T" * 32)
 os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-that-is-long-enough")
 os.environ.setdefault("DAILY_IP_LIMIT", "0")
 os.environ.setdefault("DAILY_GLOBAL_LIMIT", "500")

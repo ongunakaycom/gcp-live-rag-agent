@@ -15,7 +15,7 @@ import {
   User,
 } from "@/lib/api";
 
-const DAILY_LIMIT = 3;
+const DAILY_LIMIT = 20;
 const HEALTH_POLL_MS = 10000;
 
 export default function Home() {

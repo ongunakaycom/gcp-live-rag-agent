@@ -54,19 +54,19 @@ QUOTA_COLLECTION = "quota_usage"
 
 USER_QUOTA_EXCEEDED_TEMPLATE = (
     "USER_QUOTA_EXCEEDED: Daily free limit ({limit} queries) reached. "
-    "Please enter your own Groq API key to continue without limits."
+    "Please try again after 00:00 UTC."
 )
 IP_QUOTA_EXCEEDED = (
     "IP_QUOTA_EXCEEDED: Too many free queries from this network today. "
-    "Please enter your own Groq API key to continue."
+    "Please try again after 00:00 UTC."
 )
 GLOBAL_QUOTA_EXCEEDED = (
     "GLOBAL_QUOTA_EXCEEDED: Daily community free quota reached. "
-    "Please enter your own Groq API key to continue."
+    "Please try again after 00:00 UTC."
 )
 QUOTA_UNAVAILABLE = (
     "QUOTA_UNAVAILABLE: The quota service is temporarily unavailable. "
-    "Please try again shortly, or use your own Groq API key."
+    "Please try again shortly."
 )
 
 

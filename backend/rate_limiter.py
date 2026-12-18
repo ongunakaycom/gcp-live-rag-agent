@@ -11,8 +11,7 @@ key stays deterministic for atomic transactions while the raw IP is never
 written to the database (GDPR data-minimization).
 
 Both counters are checked and incremented inside a single Firestore
-transaction, so concurrent requests can never exceed the limits. User-supplied
-Groq API keys bypass this module.
+transaction, so concurrent requests can never exceed the limits. Legacy module (not mounted by FastAPI); kept for reference only.
 
 If Firestore is temporarily unavailable the limiter fails open (the request is
 allowed and a warning is logged): quota protection is best-effort for a demo
@@ -30,17 +29,17 @@ from google.cloud.firestore_v1.transaction import Transaction
 
 logger = logging.getLogger(__name__)
 
-DAILY_USER_LIMIT = 3
-DAILY_GLOBAL_LIMIT = 150
+DAILY_USER_LIMIT = 20
+DAILY_GLOBAL_LIMIT = 200
 RATE_LIMITS_COLLECTION = "rate_limits"
 
 USER_QUOTA_EXCEEDED = (
-    "USER_QUOTA_EXCEEDED: Daily free limit (3 queries) reached. "
-    "Please enter your own Groq API key to continue without limits."
+    "USER_QUOTA_EXCEEDED: Daily free limit (20 queries) reached. "
+    "Please try again after 00:00 UTC."
 )
 GLOBAL_QUOTA_EXCEEDED = (
     "GLOBAL_QUOTA_EXCEEDED: Daily community free quota reached. "
-    "Please enter your own Groq API key to continue."
+    "Please try again after 00:00 UTC."
 )
 
 
