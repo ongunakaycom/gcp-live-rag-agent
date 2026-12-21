@@ -7,8 +7,8 @@
 [![Cloudflare Embeddings](https://img.shields.io/badge/Embeddings-embeddinggemma--2-F38020?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/)
 [![Firestore](https://img.shields.io/badge/Firestore-Vector%20Search-FFA000?logo=firebase&logoColor=white)](https://firebase.google.com/docs/firestore)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Next.js](https://img.shields.io/badge/Next.js-14%20App%20Router-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind-3.4-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
+[![Next.js](https://img.shields.io/badge/Next.js-16.5.3-000000?logo=next.js&logoColor=white)](https://nextjs.org/)
+[![Tailwind CSS](https://img.shields.io/badge/Tailwind-4.3.5-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 > **Try it live:** [frontend-cyan-two-33.vercel.app](https://frontend-cyan-two-33.vercel.app) ·
@@ -310,10 +310,14 @@ warnings to the GitHub step summary).
 - **Retrieval**: Firebase Firestore Vector Search (`find_nearest`, COSINE)
 - **Database**: MongoDB (users, quotas, verification tokens, activity)
 - **Email**: Google Workspace SMTP (`smtp.gmail.com:587` STARTTLS)
-- **Backend**: FastAPI + Uvicorn (Python 3.11)
-- **Frontend**: Next.js (App Router) + Tailwind CSS + react-markdown
+- **Backend**: FastAPI 0.168.3 + Uvicorn 0.58.0 (Python 3.11)
+- **Frontend**: Next.js 16.5.3 (App Router) + React 19.3.1 + Tailwind CSS v4 + TypeScript 7.1.2
 - **Ingestion**: curated sitemap crawler (Firestore sitemap cache) + Workers AI `@cf/google/embeddinggemma-2`
 - **CI/CD**: GitHub Actions, Render, Vercel
+
+### Dependency notes
+
+- `httpx` is intentionally pinned to `0.28.1` (`backend/requirements-dev.txt`): `firebase-admin==7.8.0` transitively requires `httpx==0.28.1`, and bumping `httpx` to `0.29.0` causes a pip `ResolutionImpossible` conflict. Do not upgrade `httpx` until `firebase-admin` relaxes its pin.
 
 ## License
 
