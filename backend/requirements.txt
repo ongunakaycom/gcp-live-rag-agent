@@ -1,8 +1,8 @@
 # Runtime versions verified together (pip check clean) on Python 3.11/3.13.
 # All AI inference (chat + RAG embeddings) uses Cloudflare Workers AI free tier
 # over plain HTTPS (requests); no provider SDK is required.
-fastapi==0.168.1
-uvicorn[standard]==0.57.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 google-auth==2.63.7
 pydantic==2.14.4
 firebase-admin==7.8.0
